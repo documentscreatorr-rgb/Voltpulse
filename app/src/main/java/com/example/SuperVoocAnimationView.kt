@@ -16,6 +16,7 @@ import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.View
 import android.view.animation.LinearInterpolator
 import kotlin.math.PI
@@ -55,7 +56,8 @@ class SuperVoocAnimationView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
     private fun dp(value: Float): Float = value * density
-    private fun sp(value: Float): Float = value * resources.displayMetrics.scaledDensity
+    private fun sp(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
 
     private var telemetry = Telemetry()
     private var displayPercent = 50.0
@@ -497,7 +499,7 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         // 5 flowing spline ribbons converging from USB-C port into turbine
         for (i in -2..2) {
             val offset = i * w * 0.085f
-            val wave = sin((animPhase * 2f * PI + i * 0.9).toDouble()).toFloat() * dp(12f)
+            val wave = sin(animPhase * 2f * PI + i * 0.9).toFloat() * dp(12f)
             streamPath.reset()
             streamPath.moveTo(cx + offset * 0.18f, h)
             streamPath.cubicTo(
