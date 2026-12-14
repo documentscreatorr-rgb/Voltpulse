@@ -18,11 +18,13 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 class ChargingOverlayManager(
-    private val context: Context
+    private val context: Context,
+    private val useAccessibilityOverlay: Boolean = false
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     private val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+    private val prefs = AppPreferences(context)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var overlayView: SuperVoocAnimationView? = null
@@ -41,26 +43,40 @@ class ChargingOverlayManager(
             ) ?: lastBatteryIntent
             val telemetry = extractTelemetry(stickyIntent, lastTestPreview)
             overlayView?.updateTelemetry(telemetry)
-            mainHandler.postDelayed(this, 1000L)
+            mainHandler.postDelayed(this, TELEMETRY_REFRESH_MS)
         }
     }
+
+    private fun canDraw(): Boolean = useAccessibilityOverlay || Settings.canDrawOverlays(context)
+
+    private val overlayWindowType: Int
+        get() = if (useAccessibilityOverlay) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
 
     fun isOverlayShown(): Boolean = isShowing
 
     fun showOverlay(batteryIntent: Intent?, isTestPreview: Boolean = false) {
-        if (!Settings.canDrawOverlays(context)) return
+        if (!canDraw()) return
 
         lastTestPreview = isTestPreview
         lastBatteryIntent = batteryIntent
         val telemetry = extractTelemetry(batteryIntent, isTestPreview)
 
+        val selectedStyle =
+            SuperVoocAnimationView.AnimationStyle.fromId(prefs.chargingAnimationStyle)
+
         if (isShowing && overlayView != null) {
+            overlayView?.setAnimationStyle(selectedStyle)
             overlayView?.updateTelemetry(telemetry)
             return
         }
 
         val view = SuperVoocAnimationView(context).apply {
             alpha = 0f
+            setAnimationStyle(selectedStyle)
             updateTelemetry(telemetry)
             setOnClickListener { dismiss(immediate = false) }
         }
@@ -77,7 +93,7 @@ class ChargingOverlayManager(
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayWindowType,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -100,7 +116,7 @@ class ChargingOverlayManager(
                 .setDuration(260L)
                 .start()
             mainHandler.removeCallbacks(liveTelemetryTick)
-            mainHandler.postDelayed(liveTelemetryTick, 1000L)
+            mainHandler.postDelayed(liveTelemetryTick, TELEMETRY_REFRESH_MS)
         } catch (_: Exception) {
             overlayView = null
             isShowing = false
@@ -158,8 +174,13 @@ class ChargingOverlayManager(
 
         val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
         val isActuallyPlugged = plugged != 0
-        val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
-        val voltageVolts = if (voltageMv > 100) voltageMv / 1000f else 0f
+        val voltageRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        val voltageVolts = when {
+            voltageRaw > 100_000 -> voltageRaw / 1_000_000f
+            voltageRaw > 100 -> voltageRaw / 1000f
+            voltageRaw in 1..100 -> voltageRaw.toFloat()
+            else -> 0f
+        }
 
         val rawCurrentNow = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
         val rawCurrentAvg = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
@@ -203,12 +224,17 @@ class ChargingOverlayManager(
             classifyTier(
                 wattage = effectiveWattage,
                 currentMa = effectiveCurrentMa,
-                voltageMv = voltageMv,
+                voltageMv = if (voltageRaw > 100_000) voltageRaw / 1000 else voltageRaw,
                 plugged = plugged
             )
         }
 
-        val etaText = formatEta(pct, effectiveCurrentMa, useSimulatedPreview)
+        val (etaText, estimatedMs) = computeEta(pct, effectiveCurrentMa, useSimulatedPreview)
+        val ratePerSec = if (pct < 100 && estimatedMs > 0L) {
+            ((100f - pct) / (estimatedMs / 1000f)).coerceIn(0.014f, 0.12f)
+        } else {
+            0f
+        }
 
         return SuperVoocAnimationView.Telemetry(
             batteryPercent = pct,
@@ -217,17 +243,18 @@ class ChargingOverlayManager(
             currentMa = effectiveCurrentMa.roundToInt(),
             voltageVolts = effectiveVoltage,
             etaText = etaText,
-            isTestPreview = useSimulatedPreview
+            isTestPreview = useSimulatedPreview,
+            estimatedRatePerSec = ratePerSec
         )
     }
 
-    private fun formatEta(percent: Int, currentMa: Float, isSimulatedPreview: Boolean): String {
-        if (percent >= 100) return "Fully Charged"
+    private fun computeEta(percent: Int, currentMa: Float, isSimulatedPreview: Boolean): Pair<String, Long> {
+        if (percent >= 100) return "Fully Charged" to 0L
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val remainingMs = batteryManager.computeChargeTimeRemaining()
             if (remainingMs > 0L) {
-                return formatDurationMs(remainingMs)
+                return formatDurationMs(remainingMs) to remainingMs
             }
         }
 
@@ -248,10 +275,11 @@ class ChargingOverlayManager(
 
         val hoursRemaining = remainingMah / effectiveMa
         val estimatedMs = (hoursRemaining * 3_600_000.0).roundToLong().coerceAtLeast(60_000L)
-        return formatDurationMs(estimatedMs)
+        return formatDurationMs(estimatedMs) to estimatedMs
     }
 
     companion object {
+        const val TELEMETRY_REFRESH_MS = 400L
         fun classifyTier(
             wattage: Float,
             currentMa: Float,

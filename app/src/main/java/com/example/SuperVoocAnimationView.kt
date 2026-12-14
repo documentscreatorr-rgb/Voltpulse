@@ -2,7 +2,6 @@ package com.example
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -20,6 +19,7 @@ import android.util.TypedValue
 import android.view.View
 import android.view.animation.LinearInterpolator
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -29,6 +29,19 @@ class SuperVoocAnimationView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
+
+    enum class AnimationStyle(val id: Int) {
+        SUPERVOOC_TURBINE(0),
+        HYPERWAVE_LIQUID(1),
+        WARP_REACTOR(2),
+        SOLAR_PULSE(3),
+        DARK_CIRCLE(4);
+
+        companion object {
+            fun fromId(id: Int): AnimationStyle =
+                entries.firstOrNull { it.id == id } ?: SUPERVOOC_TURBINE
+        }
+    }
 
     enum class ChargingTier(val label: String) {
         SUPERVOOC("SUPERVOOC"),
@@ -43,7 +56,8 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         val currentMa: Int = 0,
         val voltageVolts: Float = 0f,
         val etaText: String = "Calculating...",
-        val isTestPreview: Boolean = false
+        val isTestPreview: Boolean = false,
+        val estimatedRatePerSec: Float = 0f
     )
 
     private data class EnergyParticle(
@@ -51,7 +65,7 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         val speedFactor: Float,
         val phaseOffset: Float,
         val radiusDp: Float,
-        val isCyan: Boolean
+        val isAccent: Boolean
     )
 
     private val density = resources.displayMetrics.density
@@ -59,6 +73,7 @@ class SuperVoocAnimationView @JvmOverloads constructor(
     private fun sp(value: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
 
+    private var currentStyle = AnimationStyle.SUPERVOOC_TURBINE
     private var telemetry = Telemetry()
     private var displayPercent = 50.0
     private var lastTickMs = SystemClock.elapsedRealtime()
@@ -74,7 +89,7 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             speedFactor = 0.75f + (index % 5) * 0.16f,
             phaseOffset = (index * 0.137f) % 1f,
             radiusDp = 2.2f + (index % 4) * 1.1f,
-            isCyan = index % 3 == 0
+            isAccent = index % 3 == 0
         )
     }
 
@@ -112,6 +127,9 @@ class SuperVoocAnimationView @JvmOverloads constructor(
     }
     private val shockwavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+    }
+    private val waveFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
     private val percentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -167,6 +185,8 @@ class SuperVoocAnimationView @JvmOverloads constructor(
     private val innerRect = RectF()
     private val badgeRect = RectF()
     private val streamPath = Path()
+    private val wavePath = Path()
+    private val clipPath = Path()
     private val boltPath = Path()
     private val outerMatrix = Matrix()
     private val innerMatrix = Matrix()
@@ -176,6 +196,13 @@ class SuperVoocAnimationView @JvmOverloads constructor(
     private var streamGradient: LinearGradient? = null
     private var lastWidth = 0
     private var lastHeight = 0
+
+    private var cachedIntPart = -1
+    private var cachedIntStr = "50"
+    private var cachedFracPart = -1
+    private var cachedFracStr = ".00%"
+    private var cachedMetricsLine = "0.0 W  •  0 mA"
+    private var cachedTierTitle = ChargingTier.SUPERVOOC.label
 
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
@@ -187,7 +214,15 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         etaPaint.textSize = sp(15f)
         metricsPaint.textSize = sp(13f)
         hintPaint.textSize = sp(12f)
-        particlePaint.maskFilter = BlurMaskFilter(dp(4f), BlurMaskFilter.Blur.NORMAL)
+    }
+
+    fun setAnimationStyle(style: AnimationStyle) {
+        if (currentStyle == style) return
+        currentStyle = style
+        if (lastWidth > 0 && lastHeight > 0) {
+            rebuildShaders(lastWidth, lastHeight)
+        }
+        invalidate()
     }
 
     fun updateTelemetry(newTelemetry: Telemetry) {
@@ -202,6 +237,20 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             displayPercent = targetMin
         } else if (!newTelemetry.isTestPreview && displayPercent >= targetMin + 1.0) {
             displayPercent = targetMin
+        }
+        cachedTierTitle = if (newTelemetry.isTestPreview) {
+            "${newTelemetry.tier.label} • PREVIEW"
+        } else {
+            newTelemetry.tier.label
+        }
+        cachedMetricsLine = buildString(32) {
+            append(String.format("%.1f W", newTelemetry.wattage))
+            append("  •  ")
+            append(newTelemetry.currentMa)
+            append(" mA")
+            if (newTelemetry.voltageVolts > 0f) {
+                append(String.format("  •  %.2f V", newTelemetry.voltageVolts))
+            }
         }
         invalidate()
     }
@@ -250,12 +299,12 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             return
         }
 
-        // Smooth hundredths progression (e.g., 48.23% -> 48.24% -> 48.25%)
         val ratePerSec = when {
-            telemetry.isTestPreview -> 0.045
-            telemetry.wattage >= 30f -> 0.038
+            telemetry.isTestPreview -> 0.055
+            telemetry.estimatedRatePerSec > 0f -> telemetry.estimatedRatePerSec.toDouble().coerceIn(0.014, 0.12)
+            telemetry.wattage >= 30f -> 0.042
             telemetry.wattage >= 15f -> 0.028
-            else -> 0.020
+            else -> 0.018
         }
         val maxPct = if (telemetry.isTestPreview) 100.0 else (floorPct + 0.99)
         displayPercent = (displayPercent + ratePerSec * dtSec).coerceAtMost(maxPct)
@@ -266,19 +315,73 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         if (w <= 0 || h <= 0) return
         lastWidth = w
         lastHeight = h
+        rebuildShaders(w, h)
+    }
 
+    private fun rebuildShaders(w: Int, h: Int) {
         val cx = w * 0.5f
         val cy = h * 0.44f
         val turbineRadius = min(w, h) * 0.27f
+
+        if (currentStyle == AnimationStyle.DARK_CIRCLE) {
+            decimalPaint.color = Color.parseColor("#FFB0B6BC")
+            boltPaint.color = Color.parseColor("#FFB8BFC7")
+            coreFillPaint.color = Color.parseColor("#FF0B0D0F")
+            coreRimPaint.color = Color.parseColor("#FF2E3338")
+            etaPaint.color = Color.parseColor("#FFE4E7EB")
+            metricsPaint.color = Color.parseColor("#FF9BA3AB")
+            hintPaint.color = Color.parseColor("#778A929A")
+            backdropPaint.shader = null
+            backdropPaint.color = Color.parseColor("#F7040506")
+            auraPaint.shader = null
+            portGlowPaint.shader = null
+            outerSweep = SweepGradient(
+                cx,
+                cy,
+                intArrayOf(
+                    Color.parseColor("#FF262A2E"),
+                    Color.parseColor("#FF4A5058"),
+                    Color.parseColor("#FF2D3136"),
+                    Color.parseColor("#FF1D2024"),
+                    Color.parseColor("#FF262A2E")
+                ),
+                floatArrayOf(0f, 0.25f, 0.5f, 0.78f, 1f)
+            )
+            innerSweep = null
+            streamGradient = null
+            return
+        }
+
+        coreFillPaint.color = Color.parseColor("#E6070D0B")
+        etaPaint.color = Color.parseColor("#D8E6F2EC")
+        metricsPaint.color = Color.parseColor("#FF8FB3A4")
+        hintPaint.color = Color.parseColor("#88A7BDB3")
+
+        val (primaryColor, accentColor, bgTopColor) = when (currentStyle) {
+            AnimationStyle.SUPERVOOC_TURBINE ->
+                Triple(Color.parseColor("#FF00E676"), Color.parseColor("#FF00E5FF"), Color.parseColor("#EB061611"))
+            AnimationStyle.HYPERWAVE_LIQUID ->
+                Triple(Color.parseColor("#FF00E5FF"), Color.parseColor("#FF00E676"), Color.parseColor("#EB04121A"))
+            AnimationStyle.WARP_REACTOR ->
+                Triple(Color.parseColor("#FFFF2E93"), Color.parseColor("#FF7C4DFF"), Color.parseColor("#EB14061B"))
+            AnimationStyle.SOLAR_PULSE ->
+                Triple(Color.parseColor("#FFFFB300"), Color.parseColor("#FFFF6D00"), Color.parseColor("#EB170E04"))
+            AnimationStyle.DARK_CIRCLE ->
+                Triple(Color.parseColor("#FF4A5058"), Color.parseColor("#FFB0B6BC"), Color.parseColor("#F7040506"))
+        }
+
+        decimalPaint.color = accentColor
+        boltPaint.color = accentColor
+        coreRimPaint.color = Color.argb(95, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
 
         backdropPaint.shader = RadialGradient(
             cx,
             cy,
             maxOf(w, h) * 0.85f,
             intArrayOf(
-                Color.parseColor("#EB061611"),
-                Color.parseColor("#F5030807"),
-                Color.parseColor("#FA010303")
+                bgTopColor,
+                Color.parseColor("#F5030507"),
+                Color.parseColor("#FA010203")
             ),
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
@@ -287,10 +390,10 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         auraPaint.shader = RadialGradient(
             cx,
             cy,
-            turbineRadius * 1.65f,
+            turbineRadius * 1.75f,
             intArrayOf(
-                Color.parseColor("#4400E676"),
-                Color.parseColor("#2400E5FF"),
+                Color.argb(72, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor)),
+                Color.argb(38, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0.2f, 0.62f, 1f),
@@ -302,8 +405,8 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             h.toFloat(),
             w * 0.42f,
             intArrayOf(
-                Color.parseColor("#AA00E676"),
-                Color.parseColor("#4400E5FF"),
+                Color.argb(170, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor)),
+                Color.argb(68, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.45f, 1f),
@@ -315,9 +418,9 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             cy,
             intArrayOf(
                 Color.TRANSPARENT,
-                Color.parseColor("#FF00E676"),
-                Color.parseColor("#FF00E5FF"),
-                Color.parseColor("#6600E676"),
+                primaryColor,
+                accentColor,
+                Color.argb(110, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.25f, 0.55f, 0.8f, 1f)
@@ -328,8 +431,8 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             cy,
             intArrayOf(
                 Color.TRANSPARENT,
-                Color.parseColor("#FF00E5FF"),
-                Color.parseColor("#FF69F0AE"),
+                accentColor,
+                primaryColor,
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.35f, 0.72f, 1f)
@@ -341,8 +444,8 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             cx,
             cy + turbineRadius * 0.75f,
             intArrayOf(
-                Color.parseColor("#CC00E676"),
-                Color.parseColor("#AA00E5FF"),
+                Color.argb(205, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor)),
+                Color.argb(170, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.55f, 1f),
@@ -359,27 +462,58 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         val cx = w * 0.5f
         val cy = h * 0.44f
         val turbineRadius = min(w, h) * 0.27f
-        val innerRadius = turbineRadius * 0.84f
 
-        // 1. Deep obsidian ambient backdrop + turbine & USB-C port glow
+        // 1. Deep ambient backdrop + aura
         canvas.drawRect(0f, 0f, w, h, backdropPaint)
-        canvas.drawCircle(cx, cy, turbineRadius * 1.65f, auraPaint)
-        canvas.drawCircle(cx, h, w * 0.42f, portGlowPaint)
+        if (currentStyle != AnimationStyle.DARK_CIRCLE) {
+            canvas.drawCircle(cx, cy, turbineRadius * 1.75f, auraPaint)
+            canvas.drawCircle(cx, h, w * 0.42f, portGlowPaint)
 
-        // 2. Entry shockwave pulse during first 900ms
-        val elapsedMs = SystemClock.elapsedRealtime() - startTimeMs
-        if (elapsedMs in 0..950) {
-            val t = elapsedMs / 950f
-            val waveRadius = turbineRadius * (0.7f + t * 1.45f)
-            shockwavePaint.strokeWidth = dp(4f * (1f - t) + 1f)
-            shockwavePaint.color = Color.argb(((1f - t) * 180).toInt(), 0, 229, 255)
-            canvas.drawCircle(cx, cy, waveRadius, shockwavePaint)
+            // 2. Entry shockwave pulse
+            val elapsedMs = SystemClock.elapsedRealtime() - startTimeMs
+            if (elapsedMs in 0..950) {
+                val t = elapsedMs / 950f
+                val waveRadius = turbineRadius * (0.7f + t * 1.45f)
+                shockwavePaint.strokeWidth = dp(4f * (1f - t) + 1f)
+                val accent = decimalPaint.color
+                shockwavePaint.color = Color.argb(
+                    ((1f - t) * 180).toInt(),
+                    Color.red(accent),
+                    Color.green(accent),
+                    Color.blue(accent)
+                )
+                canvas.drawCircle(cx, cy, waveRadius, shockwavePaint)
+            }
         }
 
-        // 3. Rising emerald & cyan energy streams from bottom USB port into turbine ring
-        drawEnergyStreams(canvas, cx, cy, w, h, turbineRadius)
+        // 3. Draw style-specific energy animation
+        when (currentStyle) {
+            AnimationStyle.SUPERVOOC_TURBINE -> drawSuperVoocTurbine(canvas, cx, cy, w, h, turbineRadius)
+            AnimationStyle.HYPERWAVE_LIQUID -> drawHyperWaveLiquid(canvas, cx, cy, w, h, turbineRadius)
+            AnimationStyle.WARP_REACTOR -> drawWarpReactor(canvas, cx, cy, w, h, turbineRadius)
+            AnimationStyle.SOLAR_PULSE -> drawSolarPulse(canvas, cx, cy, w, h, turbineRadius)
+            AnimationStyle.DARK_CIRCLE -> drawDarkCircle(canvas, cx, cy, turbineRadius)
+        }
 
-        // 4. Central rotating turbine rings
+        // 4. Central HUD (bolt, decimal percentage, tier badge, ETA, W & mA)
+        drawTelemetryHud(canvas, cx, cy, h, turbineRadius)
+    }
+
+    private fun drawSuperVoocTurbine(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        w: Float,
+        h: Float,
+        turbineRadius: Float
+    ) {
+        drawEnergyStreams(
+            canvas, cx, cy, w, h, turbineRadius,
+            primaryColor = Color.parseColor("#FF00E676"),
+            accentColor = Color.parseColor("#FF00E5FF")
+        )
+
+        val innerRadius = turbineRadius * 0.84f
         outerRect.set(cx - turbineRadius, cy - turbineRadius, cx + turbineRadius, cy + turbineRadius)
         innerRect.set(cx - innerRadius, cy - innerRadius, cx + innerRadius, cy + innerRadius)
 
@@ -402,22 +536,234 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             canvas.drawArc(innerRect, 0f, 360f, false, innerRingPaint)
         }
 
-        // 5. Precision radial turbine tick marks
-        drawTurbineTicks(canvas, cx, cy, turbineRadius * 0.92f, outerAngle * 0.5f)
+        drawRadialTicks(
+            canvas, cx, cy, turbineRadius * 0.92f, outerAngle * 0.5f,
+            count = 36,
+            majorColor = Color.parseColor("#AA00E5FF"),
+            minorColor = Color.parseColor("#5500E676")
+        )
 
-        // 6. Central dark core + rim
         val coreRadius = turbineRadius * 0.76f
         canvas.drawCircle(cx, cy, coreRadius, coreFillPaint)
         canvas.drawCircle(cx, cy, coreRadius, coreRimPaint)
+    }
 
-        // 7. Crisp lightning bolt above percentage
+    private fun drawHyperWaveLiquid(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        w: Float,
+        h: Float,
+        turbineRadius: Float
+    ) {
+        // Gentle rising bubbles from bottom port
+        drawEnergyStreams(
+            canvas, cx, cy, w, h, turbineRadius,
+            primaryColor = Color.parseColor("#FF00E5FF"),
+            accentColor = Color.parseColor("#FF00E676")
+        )
+
+        val orbRadius = turbineRadius * 0.90f
+        outerRect.set(cx - orbRadius, cy - orbRadius, cx + orbRadius, cy + orbRadius)
+
+        // Outer luminous glass orb rim
+        outerSweep?.let { shader ->
+            outerMatrix.setRotate(animPhase * 180f, cx, cy)
+            shader.setLocalMatrix(outerMatrix)
+            outerRingPaint.shader = shader
+            outerRingPaint.strokeWidth = dp(5f)
+            canvas.drawArc(outerRect, 0f, 360f, false, outerRingPaint)
+        }
+
+        val coreRadius = orbRadius * 0.92f
+        canvas.drawCircle(cx, cy, coreRadius, coreFillPaint)
+
+        // Liquid wave clipped inside circular orb
+        canvas.save()
+        clipPath.reset()
+        clipPath.addCircle(cx, cy, coreRadius - dp(2f), Path.Direction.CW)
+        canvas.clipPath(clipPath)
+
+        val fillFraction = (displayPercent / 100.0).toFloat().coerceIn(0.08f, 0.96f)
+        val waterTopY = cy + coreRadius - (coreRadius * 2f * fillFraction)
+        val leftX = cx - coreRadius
+        val rightX = cx + coreRadius
+        val bottomY = cy + coreRadius + dp(8f)
+
+        // Back wave (emerald translucent)
+        wavePath.reset()
+        wavePath.moveTo(leftX, bottomY)
+        var x = leftX
+        while (x <= rightX + dp(6f)) {
+            val norm = (x - leftX) / (coreRadius * 2f)
+            val y = waterTopY + sin(norm * 2.4 * PI - animPhase * 2.0 * PI).toFloat() * dp(7f)
+            wavePath.lineTo(x, y)
+            x += dp(6f)
+        }
+        wavePath.lineTo(rightX, bottomY)
+        wavePath.close()
+        waveFillPaint.color = Color.parseColor("#4400E676")
+        canvas.drawPath(wavePath, waveFillPaint)
+
+        // Front wave (electric cyan)
+        wavePath.reset()
+        wavePath.moveTo(leftX, bottomY)
+        x = leftX
+        while (x <= rightX + dp(6f)) {
+            val norm = (x - leftX) / (coreRadius * 2f)
+            val y = waterTopY + sin(norm * 2.0 * PI + animPhase * 2.0 * PI).toFloat() * dp(9f)
+            wavePath.lineTo(x, y)
+            x += dp(6f)
+        }
+        wavePath.lineTo(rightX, bottomY)
+        wavePath.close()
+        waveFillPaint.color = Color.parseColor("#6600E5FF")
+        canvas.drawPath(wavePath, waveFillPaint)
+
+        canvas.restore()
+        canvas.drawCircle(cx, cy, coreRadius, coreRimPaint)
+    }
+
+    private fun drawWarpReactor(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        w: Float,
+        h: Float,
+        turbineRadius: Float
+    ) {
+        drawEnergyStreams(
+            canvas, cx, cy, w, h, turbineRadius,
+            primaryColor = Color.parseColor("#FFFF2E93"),
+            accentColor = Color.parseColor("#FF7C4DFF")
+        )
+
+        val midRadius = turbineRadius * 0.88f
+        val innerRadius = turbineRadius * 0.77f
+        outerRect.set(cx - turbineRadius, cy - turbineRadius, cx + turbineRadius, cy + turbineRadius)
+        innerRect.set(cx - midRadius, cy - midRadius, cx + midRadius, cy + midRadius)
+
+        // Segmented counter-rotating plasma arcs
+        val angleA = animPhase * 360f
+        val angleB = -animPhase * 720f
+
+        outerRingPaint.shader = null
+        outerRingPaint.strokeWidth = dp(6f)
+        outerRingPaint.color = Color.parseColor("#EEFF2E93")
+        for (i in 0 until 4) {
+            canvas.drawArc(outerRect, angleA + i * 90f, 52f, false, outerRingPaint)
+        }
+
+        innerRingPaint.shader = null
+        innerRingPaint.strokeWidth = dp(4f)
+        innerRingPaint.color = Color.parseColor("#DD7C4DFF")
+        for (i in 0 until 6) {
+            canvas.drawArc(innerRect, angleB + i * 60f, 34f, false, innerRingPaint)
+        }
+
+        drawRadialTicks(
+            canvas, cx, cy, turbineRadius * 1.08f, angleA * 0.3f,
+            count = 24,
+            majorColor = Color.parseColor("#AA00E5FF"),
+            minorColor = Color.parseColor("#66FF2E93")
+        )
+
+        canvas.drawCircle(cx, cy, innerRadius, coreFillPaint)
+        canvas.drawCircle(cx, cy, innerRadius, coreRimPaint)
+    }
+
+    private fun drawSolarPulse(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        w: Float,
+        h: Float,
+        turbineRadius: Float
+    ) {
+        drawEnergyStreams(
+            canvas, cx, cy, w, h, turbineRadius,
+            primaryColor = Color.parseColor("#FFFFB300"),
+            accentColor = Color.parseColor("#FFFF6D00")
+        )
+
+        // 3 expanding concentric solar pulse halos
+        for (i in 0 until 3) {
+            val pulseT = (animPhase + i / 3f) % 1f
+            val r = turbineRadius * (0.78f + pulseT * 0.65f)
+            val alpha = ((1f - pulseT) * 190).toInt().coerceIn(0, 255)
+            shockwavePaint.strokeWidth = dp(3.5f * (1f - pulseT) + 1f)
+            shockwavePaint.color = Color.argb(alpha, 255, 179, 0)
+            canvas.drawCircle(cx, cy, r, shockwavePaint)
+        }
+
+        val ringRadius = turbineRadius * 0.86f
+        outerRect.set(cx - ringRadius, cy - ringRadius, cx + ringRadius, cy + ringRadius)
+        outerSweep?.let { shader ->
+            outerMatrix.setRotate(animPhase * 360f, cx, cy)
+            shader.setLocalMatrix(outerMatrix)
+            outerRingPaint.shader = shader
+            outerRingPaint.strokeWidth = dp(7f)
+            canvas.drawArc(outerRect, 0f, 360f, false, outerRingPaint)
+        }
+
+        val coreRadius = turbineRadius * 0.76f
+        canvas.drawCircle(cx, cy, coreRadius, coreFillPaint)
+        canvas.drawCircle(cx, cy, coreRadius, coreRimPaint)
+    }
+
+    private fun drawDarkCircle(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        turbineRadius: Float
+    ) {
+        val coreRadius = turbineRadius * 0.84f
+        val boundaryRadius = turbineRadius * 0.88f
+        outerRect.set(
+            cx - boundaryRadius,
+            cy - boundaryRadius,
+            cx + boundaryRadius,
+            cy + boundaryRadius
+        )
+
+        canvas.drawCircle(cx, cy, coreRadius, coreFillPaint)
+
+        outerSweep?.let { shader ->
+            outerMatrix.setRotate(animPhase * 360f, cx, cy)
+            shader.setLocalMatrix(outerMatrix)
+            outerRingPaint.shader = shader
+            outerRingPaint.strokeWidth = dp(2.4f)
+            canvas.drawArc(outerRect, 0f, 360f, false, outerRingPaint)
+        }
+
+        canvas.drawCircle(cx, cy, coreRadius, coreRimPaint)
+    }
+
+    private fun drawTelemetryHud(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        h: Float,
+        turbineRadius: Float
+    ) {
+        val coreRadius = turbineRadius * 0.76f
+
+        // Crisp lightning bolt above percentage
         drawBoltIcon(canvas, cx, cy - coreRadius * 0.50f, dp(13f))
 
-        // 8. Smooth decimal percentage readout (e.g., 74.38%)
+        // Smooth decimal percentage readout (e.g., 48.23%)
         val intPart = displayPercent.toInt().coerceIn(0, 100)
-        val fracPart = ((displayPercent - intPart) * 100).toInt().coerceIn(0, 99)
-        val intStr = intPart.toString()
-        val fracStr = if (intPart >= 100) ".00%" else String.format(".%02d%%", fracPart)
+        val fracPart = if (intPart >= 100) 0 else ((displayPercent - intPart) * 100).toInt().coerceIn(0, 99)
+        if (intPart != cachedIntPart) {
+            cachedIntPart = intPart
+            cachedIntStr = intPart.toString()
+        }
+        if (fracPart != cachedFracPart) {
+            cachedFracPart = fracPart
+            cachedFracStr = String.format(".%02d%%", fracPart)
+        }
+        val intStr = cachedIntStr
+        val fracStr = cachedFracStr
 
         val intWidth = percentPaint.measureText(intStr)
         val fracWidth = decimalPaint.measureText(fracStr)
@@ -429,27 +775,29 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         canvas.drawText(intStr, intCenterX, textCenterY, percentPaint)
         canvas.drawText(fracStr, fracStartX, textCenterY, decimalPaint)
 
-        // 9. Dynamic charging tier badge inside/below core
-        val tierTitle = if (telemetry.isTestPreview) {
-            "${telemetry.tier.label} • PREVIEW"
+        // Dynamic charging tier badge
+        val tierTitle = cachedTierTitle
+        if (currentStyle == AnimationStyle.DARK_CIRCLE) {
+            badgeTextPaint.color = Color.parseColor("#FFD2D6DB")
+            badgeBgPaint.color = Color.parseColor("#FF14171A")
+            badgeBorderPaint.color = Color.parseColor("#FF2E3338")
         } else {
-            telemetry.tier.label
-        }
-        when (telemetry.tier) {
-            ChargingTier.SUPERVOOC -> {
-                badgeTextPaint.color = Color.parseColor("#FF00E676")
-                badgeBgPaint.color = Color.parseColor("#2A00E676")
-                badgeBorderPaint.color = Color.parseColor("#AA00E676")
-            }
-            ChargingTier.FAST_CHARGING -> {
-                badgeTextPaint.color = Color.parseColor("#FF00E5FF")
-                badgeBgPaint.color = Color.parseColor("#2A00E5FF")
-                badgeBorderPaint.color = Color.parseColor("#AA00E5FF")
-            }
-            ChargingTier.CHARGING -> {
-                badgeTextPaint.color = Color.parseColor("#FFB9F6CA")
-                badgeBgPaint.color = Color.parseColor("#24B9F6CA")
-                badgeBorderPaint.color = Color.parseColor("#77B9F6CA")
+            when (telemetry.tier) {
+                ChargingTier.SUPERVOOC -> {
+                    badgeTextPaint.color = Color.parseColor("#FF00E676")
+                    badgeBgPaint.color = Color.parseColor("#2A00E676")
+                    badgeBorderPaint.color = Color.parseColor("#AA00E676")
+                }
+                ChargingTier.FAST_CHARGING -> {
+                    badgeTextPaint.color = Color.parseColor("#FF00E5FF")
+                    badgeBgPaint.color = Color.parseColor("#2A00E5FF")
+                    badgeBorderPaint.color = Color.parseColor("#AA00E5FF")
+                }
+                ChargingTier.CHARGING -> {
+                    badgeTextPaint.color = Color.parseColor("#FFB9F6CA")
+                    badgeBgPaint.color = Color.parseColor("#24B9F6CA")
+                    badgeBorderPaint.color = Color.parseColor("#77B9F6CA")
+                }
             }
         }
 
@@ -468,20 +816,10 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         val badgeBaseline = badgeY - (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
         canvas.drawText(tierTitle, cx, badgeBaseline, badgeTextPaint)
 
-        // 10. Estimated time remaining + live wattage & mA current telemetry
+        // Estimated time remaining + live wattage & mA current telemetry
         canvas.drawText(telemetry.etaText, cx, badgeY + dp(44f), etaPaint)
+        canvas.drawText(cachedMetricsLine, cx, badgeY + dp(70f), metricsPaint)
 
-        val metricsLine = buildString {
-            append(String.format("%.1f W", telemetry.wattage))
-            append("  •  ")
-            append("${telemetry.currentMa} mA")
-            if (telemetry.voltageVolts > 0f) {
-                append(String.format("  •  %.2f V", telemetry.voltageVolts))
-            }
-        }
-        canvas.drawText(metricsLine, cx, badgeY + dp(70f), metricsPaint)
-
-        // 11. Subtle dismiss hint above nav bar
         canvas.drawText("Tap anywhere or unplug to dismiss", cx, h - dp(44f), hintPaint)
     }
 
@@ -491,12 +829,13 @@ class SuperVoocAnimationView @JvmOverloads constructor(
         cy: Float,
         w: Float,
         h: Float,
-        turbineRadius: Float
+        turbineRadius: Float,
+        primaryColor: Int,
+        accentColor: Int
     ) {
         val targetY = cy + turbineRadius * 0.88f
         streamPaint.shader = streamGradient
 
-        // 5 flowing spline ribbons converging from USB-C port into turbine
         for (i in -2..2) {
             val offset = i * w * 0.085f
             val wave = sin(animPhase * 2f * PI + i * 0.9).toFloat() * dp(12f)
@@ -510,12 +849,11 @@ class SuperVoocAnimationView @JvmOverloads constructor(
                 cx + offset * 0.42f,
                 targetY
             )
-            streamPaint.strokeWidth = dp(2.2f - kotlin.math.abs(i) * 0.3f)
-            streamPaint.alpha = 145 - kotlin.math.abs(i) * 28
+            streamPaint.strokeWidth = dp(2.2f - abs(i) * 0.3f)
+            streamPaint.alpha = 145 - abs(i) * 28
             canvas.drawPath(streamPath, streamPaint)
         }
 
-        // 22 luminous upward-flowing energy particles
         for (p in particles) {
             val progress = (animPhase * p.speedFactor + p.phaseOffset) % 1f
             val py = h - progress * (h - targetY + dp(18f))
@@ -523,36 +861,47 @@ class SuperVoocAnimationView @JvmOverloads constructor(
             val px = cx + p.laneOffset * (w * 0.24f) * spreadScale +
                 sin((progress * 6.28f + p.phaseOffset * 6.28f).toDouble()).toFloat() * dp(6f)
             val alpha = (sin(progress * PI) * 235).toInt().coerceIn(0, 255)
-            particlePaint.color = if (p.isCyan) {
-                Color.argb(alpha, 0, 229, 255)
-            } else {
-                Color.argb(alpha, 0, 230, 118)
-            }
-            canvas.drawCircle(px, py, dp(p.radiusDp * (1f - progress * 0.35f)), particlePaint)
+            val baseColor = if (p.isAccent) accentColor else primaryColor
+            val coreRadius = dp(p.radiusDp * (1f - progress * 0.35f))
+            particlePaint.color = Color.argb(
+                alpha / 4,
+                Color.red(baseColor),
+                Color.green(baseColor),
+                Color.blue(baseColor)
+            )
+            canvas.drawCircle(px, py, coreRadius * 2.1f, particlePaint)
+            particlePaint.color = Color.argb(
+                alpha,
+                Color.red(baseColor),
+                Color.green(baseColor),
+                Color.blue(baseColor)
+            )
+            canvas.drawCircle(px, py, coreRadius, particlePaint)
         }
     }
 
-    private fun drawTurbineTicks(
+    private fun drawRadialTicks(
         canvas: Canvas,
         cx: Float,
         cy: Float,
         radius: Float,
-        rotationDeg: Float
+        rotationDeg: Float,
+        count: Int,
+        majorColor: Int,
+        minorColor: Int
     ) {
-        val count = 36
         for (i in 0 until count) {
             val deg = rotationDeg + i * (360f / count)
             val rad = Math.toRadians(deg.toDouble())
             val isMajor = i % 3 == 0
             val len = if (isMajor) dp(7f) else dp(4f)
-            val rOuter = radius
             val rInner = radius - len
             val x1 = cx + (cos(rad) * rInner).toFloat()
             val y1 = cy + (sin(rad) * rInner).toFloat()
-            val x2 = cx + (cos(rad) * rOuter).toFloat()
-            val y2 = cy + (sin(rad) * rOuter).toFloat()
+            val x2 = cx + (cos(rad) * radius).toFloat()
+            val y2 = cy + (sin(rad) * radius).toFloat()
             tickPaint.strokeWidth = if (isMajor) dp(2f) else dp(1.2f)
-            tickPaint.color = if (isMajor) Color.parseColor("#AA00E5FF") else Color.parseColor("#5500E676")
+            tickPaint.color = if (isMajor) majorColor else minorColor
             canvas.drawLine(x1, y1, x2, y2, tickPaint)
         }
     }

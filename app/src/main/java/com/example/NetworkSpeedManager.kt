@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.os.Build
@@ -24,7 +25,8 @@ import java.util.Locale
 
 class NetworkSpeedManager(
     private val context: Context,
-    private val prefs: AppPreferences
+    private val prefs: AppPreferences,
+    private val useAccessibilityOverlay: Boolean = false
 ) {
     data class SpeedDisplay(
         val fullText: String,
@@ -49,10 +51,26 @@ class NetworkSpeedManager(
     private var wallpaperListenerRegistered = false
 
     private var lastTotalBytes: Long = -1L
-    private var lastSampleTimeMs: Long = -1L
+    private var lastSampleTimeNs: Long = -1L
     private var lastDisplayText: String = ""
     private var lastOffsetXPx: Int = -1
     private var lastOffsetYPx: Int = -1
+    private var lastUseWhiteText: Boolean? = null
+    private var networkCallbackRegistered = false
+
+    private val defaultNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            mainHandler.post { updateAutoPositionIfNeeded() }
+        }
+
+        override fun onLost(network: Network) {
+            mainHandler.post { updateAutoPositionIfNeeded() }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            mainHandler.post { updateAutoPositionIfNeeded() }
+        }
+    }
 
     private val wallpaperColorsListener =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -67,32 +85,32 @@ class NetworkSpeedManager(
 
     fun resetTrafficBaseline() {
         lastTotalBytes = readTotalRxTxBytes()
-        lastSampleTimeMs = SystemClock.elapsedRealtime()
+        lastSampleTimeNs = SystemClock.elapsedRealtimeNanos()
     }
 
     fun sampleBytesPerSecond(): Long {
         val currentTotal = readTotalRxTxBytes()
-        val now = SystemClock.elapsedRealtime()
+        val nowNs = SystemClock.elapsedRealtimeNanos()
 
         if (currentTotal < 0L) {
             lastTotalBytes = -1L
-            lastSampleTimeMs = now
+            lastSampleTimeNs = nowNs
             return 0L
         }
 
-        if (lastTotalBytes < 0L || lastSampleTimeMs < 0L) {
+        if (lastTotalBytes < 0L || lastSampleTimeNs < 0L) {
             lastTotalBytes = currentTotal
-            lastSampleTimeMs = now
+            lastSampleTimeNs = nowNs
             return 0L
         }
 
-        val elapsedMs = (now - lastSampleTimeMs).coerceAtLeast(1L)
+        val elapsedNs = (nowNs - lastSampleTimeNs).coerceAtLeast(1_000_000L)
         val deltaBytes = (currentTotal - lastTotalBytes).coerceAtLeast(0L)
 
         lastTotalBytes = currentTotal
-        lastSampleTimeMs = now
+        lastSampleTimeNs = nowNs
 
-        return (deltaBytes * 1000L) / elapsedMs
+        return ((deltaBytes.toDouble() * 1_000_000_000.0) / elapsedNs.toDouble()).toLong()
     }
 
     private fun readTotalRxTxBytes(): Long {
@@ -108,8 +126,17 @@ class NetworkSpeedManager(
         }
     }
 
+    private fun canDraw(): Boolean = useAccessibilityOverlay || Settings.canDrawOverlays(context)
+
+    private val overlayWindowType: Int
+        get() = if (useAccessibilityOverlay) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+
     fun syncStatusVisibility(shouldShow: Boolean, currentSpeed: SpeedDisplay) {
-        if (shouldShow && Settings.canDrawOverlays(context)) {
+        if (shouldShow && canDraw()) {
             if (!isAttached) {
                 attachStatusView(currentSpeed)
             } else {
@@ -147,7 +174,7 @@ class NetworkSpeedManager(
     }
 
     private fun attachStatusView(initialSpeed: SpeedDisplay) {
-        if (isAttached || !Settings.canDrawOverlays(context)) return
+        if (isAttached || !canDraw()) return
 
         val textView = TextView(context).apply {
             text = initialSpeed.stackedText
@@ -174,7 +201,7 @@ class NetworkSpeedManager(
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayWindowType,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -194,6 +221,7 @@ class NetworkSpeedManager(
             lastDisplayText = initialSpeed.stackedText
             isAttached = true
             registerWallpaperListener()
+            registerNetworkCallback()
         } catch (_: Exception) {
             statusView = null
             statusParams = null
@@ -209,6 +237,7 @@ class NetworkSpeedManager(
 
     fun detachStatusView() {
         unregisterWallpaperListener()
+        unregisterNetworkCallback()
         val view = statusView ?: return
         try {
             if (view.isAttachedToWindow) {
@@ -223,6 +252,7 @@ class NetworkSpeedManager(
             lastDisplayText = ""
             lastOffsetXPx = -1
             lastOffsetYPx = -1
+            lastUseWhiteText = null
         }
     }
 
@@ -293,20 +323,42 @@ class NetworkSpeedManager(
 
         // White text on dark/black backgrounds; black text on light/white backgrounds
         val useWhiteText = isSystemDarkMode || !wallpaperSupportsDarkText
-        if (useWhiteText && isSystemDarkMode) {
-            textView.setTextColor(Color.parseColor("#F5FFFFFF"))
-            textView.setShadowLayer(1.5f, 0f, 0.5f, Color.parseColor("#66000000"))
+        val resolvedWhite = if (useWhiteText && isSystemDarkMode) {
+            true
         } else if (!isSystemDarkMode && wallpaperSupportsDarkText) {
-            textView.setTextColor(Color.parseColor("#EB000000"))
-            textView.setShadowLayer(0.8f, 0f, 0.5f, Color.parseColor("#33FFFFFF"))
-        } else if (!isSystemDarkMode) {
-            // Light mode inside apps typically uses light/white app bars (dark status bar icons)
-            textView.setTextColor(Color.parseColor("#EB000000"))
-            textView.setShadowLayer(0.8f, 0f, 0.5f, Color.parseColor("#33FFFFFF"))
+            false
         } else {
+            isSystemDarkMode
+        }
+
+        if (lastUseWhiteText == resolvedWhite) return
+        lastUseWhiteText = resolvedWhite
+
+        if (resolvedWhite) {
             textView.setTextColor(Color.parseColor("#F5FFFFFF"))
             textView.setShadowLayer(1.5f, 0f, 0.5f, Color.parseColor("#66000000"))
+        } else {
+            textView.setTextColor(Color.parseColor("#EB000000"))
+            textView.setShadowLayer(0.8f, 0f, 0.5f, Color.parseColor("#33FFFFFF"))
         }
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        try {
+            connectivityManager.registerDefaultNetworkCallback(defaultNetworkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        try {
+            connectivityManager.unregisterNetworkCallback(defaultNetworkCallback)
+        } catch (_: Exception) {
+        }
+        networkCallbackRegistered = false
     }
 
     private fun registerWallpaperListener() {

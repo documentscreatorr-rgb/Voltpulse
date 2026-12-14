@@ -44,6 +44,12 @@ class MainActivity : AppCompatActivity() {
             refreshStatusBadges()
         }
 
+    private val accessibilitySettingsLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            refreshStatusBadges()
+            SystemMonitorService.startOrSync(this)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -87,12 +93,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindInitialState() {
         binding.switchChargingOverlay.isChecked = prefs.chargingOverlayEnabled
+        val styleChipId = when (prefs.chargingAnimationStyle) {
+            AppPreferences.STYLE_HYPERWAVE_LIQUID -> R.id.chipStyleHyperWave
+            AppPreferences.STYLE_WARP_REACTOR -> R.id.chipStyleWarp
+            AppPreferences.STYLE_SOLAR_PULSE -> R.id.chipStyleSolar
+            AppPreferences.STYLE_DARK_CIRCLE -> R.id.chipStyleDarkCircle
+            else -> R.id.chipStyleSuperVooc
+        }
+        binding.chipGroupStyle.check(styleChipId)
+
         binding.switchNetworkSpeed.isChecked = prefs.networkSpeedEnabled
         updateNetworkControlsEnabled(prefs.networkSpeedEnabled)
         refreshOffsetReadouts()
     }
 
     private fun bindInteractions() {
+        binding.btnEnableAccessibility.setOnClickListener {
+            openAccessibilitySettings()
+        }
+
+        binding.btnOpenAppInfo.setOnClickListener {
+            openAppInfoSettings()
+        }
+
         binding.btnSetLauncher.setOnClickListener {
             requestDefaultLauncherRole()
         }
@@ -109,28 +132,39 @@ class MainActivity : AppCompatActivity() {
 
         binding.switchChargingOverlay.setOnCheckedChangeListener { _, isChecked ->
             prefs.chargingOverlayEnabled = isChecked
-            if (isChecked && !Settings.canDrawOverlays(this)) {
+            if (isChecked && !hasAnyOverlayCapability()) {
                 Toast.makeText(this, R.string.toast_grant_overlay_first, Toast.LENGTH_SHORT).show()
             }
             SystemMonitorService.startOrSync(this)
         }
 
+        binding.chipGroupStyle.setOnCheckedStateChangeListener { _, checkedIds ->
+            val checkedId = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            prefs.chargingAnimationStyle = when (checkedId) {
+                R.id.chipStyleHyperWave -> AppPreferences.STYLE_HYPERWAVE_LIQUID
+                R.id.chipStyleWarp -> AppPreferences.STYLE_WARP_REACTOR
+                R.id.chipStyleSolar -> AppPreferences.STYLE_SOLAR_PULSE
+                R.id.chipStyleDarkCircle -> AppPreferences.STYLE_DARK_CIRCLE
+                else -> AppPreferences.STYLE_SUPERVOOC_TURBINE
+            }
+        }
+
         binding.btnTestCharging.setOnClickListener {
-            if (!Settings.canDrawOverlays(this)) {
+            if (!hasAnyOverlayCapability()) {
                 Toast.makeText(this, R.string.toast_grant_overlay_first, Toast.LENGTH_SHORT).show()
-                requestOverlayPermission()
+                openAccessibilitySettings()
                 return@setOnClickListener
             }
             SystemMonitorService.triggerTestOverlay(this)
         }
 
         binding.switchNetworkSpeed.setOnCheckedChangeListener { _, isChecked ->
-            prefs.networkSpeedEnabled = isChecked
-            updateNetworkControlsEnabled(isChecked)
-            if (isChecked && !Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, R.string.toast_grant_overlay_first, Toast.LENGTH_SHORT).show()
-            }
-            SystemMonitorService.startOrSync(this)
+            applyNetworkSpeedToggle(isChecked)
+        }
+
+        binding.btnToggleDataSpeed.setOnClickListener {
+            val nextState = !prefs.networkSpeedEnabled
+            binding.switchNetworkSpeed.isChecked = nextState
         }
 
         binding.sliderOffsetX.addOnChangeListener { _, value, fromUser ->
@@ -138,6 +172,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvOffsetXValue.text = formatOffsetLabel(dp)
             if (fromUser) {
                 prefs.manualAdjustXDp = dp
+                VoltPulseAccessibilityService.updatePositionNow()
             }
         }
 
@@ -146,12 +181,14 @@ class MainActivity : AppCompatActivity() {
             binding.tvOffsetYValue.text = formatOffsetLabel(dp)
             if (fromUser) {
                 prefs.manualAdjustYDp = dp
+                VoltPulseAccessibilityService.updatePositionNow()
             }
         }
 
         binding.btnResetPosition.setOnClickListener {
             prefs.resetPosition()
             refreshOffsetReadouts()
+            VoltPulseAccessibilityService.updatePositionNow()
         }
     }
 
@@ -170,7 +207,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun hasAnyOverlayCapability(): Boolean {
+        return VoltPulseAccessibilityService.isConnected ||
+            VoltPulseAccessibilityService.isEnabledInSettings(this) ||
+            Settings.canDrawOverlays(this)
+    }
+
+    private fun applyNetworkSpeedToggle(isChecked: Boolean) {
+        prefs.networkSpeedEnabled = isChecked
+        updateNetworkControlsEnabled(isChecked)
+        if (isChecked && !hasAnyOverlayCapability()) {
+            Toast.makeText(this, R.string.toast_grant_overlay_first, Toast.LENGTH_SHORT).show()
+        }
+        SystemMonitorService.startOrSync(this)
+    }
+
     private fun updateNetworkControlsEnabled(enabled: Boolean) {
+        binding.btnToggleDataSpeed.text = getString(
+            if (enabled) R.string.btn_data_speed_on else R.string.btn_data_speed_off
+        )
         binding.sliderOffsetX.isEnabled = enabled
         binding.sliderOffsetY.isEnabled = enabled
         binding.btnResetPosition.isEnabled = enabled
@@ -180,22 +235,13 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    SystemMonitorService.isServiceRunning.collect { running ->
-                        if (running) {
-                            binding.tvServiceStatus.text =
-                                getString(R.string.service_status_active)
-                            binding.tvServiceStatus.setTextColor(
-                                ContextCompat.getColor(this@MainActivity, R.color.emerald_primary)
-                            )
-                            binding.tvServiceDesc.text = getString(R.string.service_desc_active)
-                        } else {
-                            binding.tvServiceStatus.text =
-                                getString(R.string.service_status_paused)
-                            binding.tvServiceStatus.setTextColor(
-                                ContextCompat.getColor(this@MainActivity, R.color.amber_warn)
-                            )
-                            binding.tvServiceDesc.text = getString(R.string.service_desc_paused)
-                        }
+                    SystemMonitorService.isServiceRunning.collect {
+                        updateServiceBanner()
+                    }
+                }
+                launch {
+                    SystemMonitorService.isZeroNotificationMode.collect {
+                        updateServiceBanner()
                     }
                 }
                 launch {
@@ -207,7 +253,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateServiceBanner() {
+        val running = SystemMonitorService.isServiceRunning.value
+        val zeroNotif = SystemMonitorService.isZeroNotificationMode.value ||
+            VoltPulseAccessibilityService.isConnected
+
+        when {
+            running && zeroNotif -> {
+                binding.tvServiceStatus.text = getString(R.string.service_status_active)
+                binding.tvServiceStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.emerald_primary)
+                )
+                binding.tvServiceDesc.text = getString(R.string.service_desc_active)
+            }
+            running -> {
+                binding.tvServiceStatus.text = getString(R.string.service_status_fallback)
+                binding.tvServiceStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.cyan_accent)
+                )
+                binding.tvServiceDesc.text = getString(R.string.service_desc_fallback)
+            }
+            else -> {
+                binding.tvServiceStatus.text = getString(R.string.service_status_paused)
+                binding.tvServiceStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.amber_warn)
+                )
+                binding.tvServiceDesc.text = getString(R.string.service_desc_paused)
+            }
+        }
+    }
+
     private fun refreshStatusBadges() {
+        val isAccessibilityActive = VoltPulseAccessibilityService.isConnected ||
+            VoltPulseAccessibilityService.isEnabledInSettings(this)
+        binding.btnEnableAccessibility.apply {
+            text = getString(if (isAccessibilityActive) R.string.status_active else R.string.action_enable)
+            isEnabled = !isAccessibilityActive
+        }
+        binding.btnOpenAppInfo.visibility =
+            if (isAccessibilityActive) android.view.View.GONE else android.view.View.VISIBLE
+
         val isDefaultLauncher = isVoltPulseDefaultLauncher()
         binding.btnSetLauncher.apply {
             isEnabled = !isDefaultLauncher
@@ -235,6 +320,7 @@ class MainActivity : AppCompatActivity() {
             isEnabled = !hasNotifications
             text = getString(if (hasNotifications) R.string.status_granted else R.string.action_grant)
         }
+        updateServiceBanner()
     }
 
     private fun isVoltPulseDefaultLauncher(): Boolean {
@@ -271,7 +357,15 @@ class MainActivity : AppCompatActivity() {
         try {
             launcherRoleLauncher.launch(Intent(Settings.ACTION_HOME_SETTINGS))
         } catch (_: Exception) {
-            launcherRoleLauncher.launch(Intent(Settings.ACTION_SETTINGS))
+            try {
+                val chooser = Intent.createChooser(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                    getString(R.string.launcher_role_title)
+                )
+                launcherRoleLauncher.launch(chooser)
+            } catch (_: Exception) {
+                launcherRoleLauncher.launch(Intent(Settings.ACTION_SETTINGS))
+            }
         }
     }
 
@@ -281,5 +375,21 @@ class MainActivity : AppCompatActivity() {
             Uri.parse("package:$packageName")
         )
         overlayPermissionLauncher.launch(intent)
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            accessibilitySettingsLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Exception) {
+            accessibilitySettingsLauncher.launch(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun openAppInfoSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName")
+        )
+        accessibilitySettingsLauncher.launch(intent)
     }
 }

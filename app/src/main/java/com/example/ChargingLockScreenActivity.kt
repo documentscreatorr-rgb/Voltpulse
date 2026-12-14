@@ -28,7 +28,7 @@ class ChargingLockScreenActivity : AppCompatActivity() {
     private val liveTick = object : Runnable {
         override fun run() {
             refreshTelemetry()
-            mainHandler.postDelayed(this, 1000L)
+            mainHandler.postDelayed(this, ChargingOverlayManager.TELEMETRY_REFRESH_MS)
         }
     }
 
@@ -60,7 +60,11 @@ class ChargingLockScreenActivity : AppCompatActivity() {
         isTestPreview = intent.getBooleanExtra(EXTRA_TEST_PREVIEW, false)
         telemetryExtractor = ChargingOverlayManager(this)
 
+        val prefs = AppPreferences(this)
         animView = SuperVoocAnimationView(this).apply {
+            setAnimationStyle(
+                SuperVoocAnimationView.AnimationStyle.fromId(prefs.chargingAnimationStyle)
+            )
             setOnClickListener { finishCleanly() }
         }
         setContentView(animView)
@@ -79,6 +83,9 @@ class ChargingLockScreenActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         isTestPreview = intent.getBooleanExtra(EXTRA_TEST_PREVIEW, false)
+        animView.setAnimationStyle(
+            SuperVoocAnimationView.AnimationStyle.fromId(AppPreferences(this).chargingAnimationStyle)
+        )
         refreshTelemetry()
     }
 
@@ -87,7 +94,7 @@ class ChargingLockScreenActivity : AppCompatActivity() {
         isActive = true
         animView.startAnimation()
         mainHandler.removeCallbacks(liveTick)
-        mainHandler.postDelayed(liveTick, 1000L)
+        mainHandler.postDelayed(liveTick, ChargingOverlayManager.TELEMETRY_REFRESH_MS)
     }
 
     override fun onPause() {

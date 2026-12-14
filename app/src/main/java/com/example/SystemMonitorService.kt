@@ -1,177 +1,73 @@
 package com.example
 
-import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
-import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 class SystemMonitorService : Service() {
 
-    private lateinit var prefs: AppPreferences
-    private lateinit var chargingOverlayManager: ChargingOverlayManager
-    private lateinit var networkSpeedManager: NetworkSpeedManager
     private lateinit var notificationManager: NotificationManager
-    private lateinit var keyguardManager: KeyguardManager
-    private lateinit var powerManager: PowerManager
-
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var speedJob: Job? = null
-    private var isReceiverRegistered = false
-    private var lastWasPlugged: Boolean? = null
-
-    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        when (key) {
-            AppPreferences.KEY_ADJUST_X_DP,
-            AppPreferences.KEY_ADJUST_Y_DP -> networkSpeedManager.updateAutoPositionIfNeeded()
-            AppPreferences.KEY_CHARGING_ENABLED,
-            AppPreferences.KEY_NETWORK_ENABLED -> syncFeatureStates()
-        }
-    }
-
-    private val systemReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                Intent.ACTION_POWER_CONNECTED -> {
-                    lastWasPlugged = true
-                    if (prefs.chargingOverlayEnabled) {
-                        val stickyBattery = registerStickyBatteryIntent()
-                        showChargingAnimation(stickyBattery, isTestPreview = false)
-                    }
-                }
-                Intent.ACTION_POWER_DISCONNECTED -> {
-                    lastWasPlugged = false
-                    dismissAllChargingAnimations()
-                }
-                Intent.ACTION_BATTERY_CHANGED -> {
-                    val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-                    val prevPlugged = lastWasPlugged
-                    lastWasPlugged = plugged
-                    if (prevPlugged == false && plugged && prefs.chargingOverlayEnabled) {
-                        showChargingAnimation(intent, isTestPreview = false)
-                    } else if (!plugged) {
-                        dismissAllChargingAnimations()
-                    } else {
-                        chargingOverlayManager.updateBatteryIfVisible(intent)
-                    }
-                }
-                Intent.ACTION_SCREEN_OFF -> {
-                    // Dismiss while display is off so animation re-appears cleanly when display wakes
-                    dismissAllChargingAnimations()
-                }
-                Intent.ACTION_SCREEN_ON -> {
-                    if (prefs.chargingOverlayEnabled && isCurrentlyPlugged()) {
-                        val stickyBattery = registerStickyBatteryIntent()
-                        showChargingAnimation(stickyBattery, isTestPreview = false)
-                    }
-                }
-                Intent.ACTION_USER_PRESENT -> {
-                    // When user unlocks phone, close lock-screen activity cleanly
-                    ChargingLockScreenActivity.dismiss(this@SystemMonitorService)
-                }
-                Intent.ACTION_CONFIGURATION_CHANGED -> {
-                    networkSpeedManager.updateContrast()
-                }
-            }
-        }
-    }
+    private lateinit var engine: VoltPulseMonitorEngine
 
     override fun onCreate() {
         super.onCreate()
-        prefs = AppPreferences(this)
-        chargingOverlayManager = ChargingOverlayManager(this)
-        networkSpeedManager = NetworkSpeedManager(this, prefs)
+        activeInstance = this
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-
         createNotificationChannel()
-        prefs.registerListener(prefsListener)
-        registerSystemReceivers()
-        _isServiceRunning.value = true
+        engine = VoltPulseMonitorEngine(
+            serviceContext = this,
+            useAccessibilityOverlay = false,
+            onStopRequested = { stopAllAndSelfImmediate() }
+        )
+        engine.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureForeground()
 
+        if (VoltPulseAccessibilityService.isConnected ||
+            VoltPulseAccessibilityService.isEnabledInSettings(this)
+        ) {
+            stopAllAndSelfImmediate()
+            return START_NOT_STICKY
+        }
+
         when (intent?.action) {
             ACTION_STOP -> {
-                stopAllAndSelf()
+                stopAllAndSelfImmediate()
                 return START_NOT_STICKY
             }
             ACTION_TEST_CHARGING_OVERLAY -> {
-                val stickyBattery = registerStickyBatteryIntent()
-                showChargingAnimation(stickyBattery, isTestPreview = true)
+                engine.triggerTestOverlay()
             }
             ACTION_UPDATE_OVERLAY_POSITION -> {
-                networkSpeedManager.updateAutoPositionIfNeeded()
+                engine.updateOverlayPosition()
             }
         }
 
-        syncFeatureStates()
+        engine.syncFeatureStates()
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        prefs.unregisterListener(prefsListener)
-        unregisterSystemReceivers()
-        speedJob?.cancel()
-        networkSpeedManager.detachStatusView()
-        dismissAllChargingAnimations()
-        serviceScope.cancel()
-        _isServiceRunning.value = false
-        _currentSpeedText.value = "0 KB/s"
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        engine.stop()
         super.onDestroy()
-    }
-
-    private fun showChargingAnimation(batteryIntent: Intent?, isTestPreview: Boolean) {
-        if (!powerManager.isInteractive && !isTestPreview) {
-            // Wake screen cleanly if keyguard is locked or let lock activity turn screen on
-        }
-        if (keyguardManager.isKeyguardLocked) {
-            chargingOverlayManager.dismiss(immediate = true)
-            ChargingLockScreenActivity.launch(this, isTestPreview)
-        } else {
-            ChargingLockScreenActivity.dismiss(this)
-            chargingOverlayManager.showOverlay(batteryIntent, isTestPreview)
-        }
-    }
-
-    private fun dismissAllChargingAnimations() {
-        chargingOverlayManager.dismiss(immediate = true)
-        ChargingLockScreenActivity.dismiss(this)
-    }
-
-    private fun isCurrentlyPlugged(): Boolean {
-        val sticky = registerStickyBatteryIntent()
-        val plugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
-        return plugged != 0
     }
 
     private fun ensureForeground() {
@@ -187,51 +83,10 @@ class SystemMonitorService : Service() {
         }
     }
 
-    private fun syncFeatureStates() {
-        if (!prefs.shouldRunService()) {
-            stopAllAndSelf()
-            return
-        }
-
-        if (!prefs.chargingOverlayEnabled) {
-            dismissAllChargingAnimations()
-        }
-
-        if (prefs.networkSpeedEnabled) {
-            startSpeedLoopIfNeeded()
-        } else {
-            stopSpeedLoop()
-            networkSpeedManager.detachStatusView()
-            _currentSpeedText.value = "0 KB/s"
-        }
-    }
-
-    private fun startSpeedLoopIfNeeded() {
-        if (speedJob?.isActive == true) {
-            val current = NetworkSpeedManager.formatSpeed(0L)
-            networkSpeedManager.syncStatusVisibility(true, current)
-            return
-        }
-
-        networkSpeedManager.resetTrafficBaseline()
-        val initial = NetworkSpeedManager.formatSpeed(0L)
-        networkSpeedManager.syncStatusVisibility(true, initial)
-
-        speedJob = serviceScope.launch {
-            while (isActive) {
-                delay(1000L)
-                if (!prefs.networkSpeedEnabled) break
-                val bytesPerSec = networkSpeedManager.sampleBytesPerSecond()
-                val formatted = NetworkSpeedManager.formatSpeed(bytesPerSec)
-                _currentSpeedText.value = formatted.fullText
-                networkSpeedManager.syncStatusVisibility(true, formatted)
-            }
-        }
-    }
-
-    private fun stopSpeedLoop() {
-        speedJob?.cancel()
-        speedJob = null
+    private fun stopAllAndSelfImmediate() {
+        engine.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun buildStaticServiceNotification(): Notification {
@@ -259,49 +114,6 @@ class SystemMonitorService : Service() {
             .build()
     }
 
-    private fun registerSystemReceivers() {
-        if (isReceiverRegistered) return
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction(Intent.ACTION_POWER_DISCONNECTED)
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-            addAction(Intent.ACTION_CONFIGURATION_CHANGED)
-        }
-        ContextCompat.registerReceiver(
-            this,
-            systemReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-        isReceiverRegistered = true
-
-        val sticky = registerStickyBatteryIntent()
-        lastWasPlugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)?.let { it != 0 }
-    }
-
-    private fun unregisterSystemReceivers() {
-        if (!isReceiverRegistered) return
-        try {
-            unregisterReceiver(systemReceiver)
-        } catch (_: Exception) {
-            // Safe ignore
-        } finally {
-            isReceiverRegistered = false
-        }
-    }
-
-    private fun registerStickyBatteryIntent(): Intent? {
-        return ContextCompat.registerReceiver(
-            this,
-            null,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-    }
-
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -316,14 +128,6 @@ class SystemMonitorService : Service() {
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun stopAllAndSelf() {
-        stopSpeedLoop()
-        networkSpeedManager.detachStatusView()
-        dismissAllChargingAnimations()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
     companion object {
         const val CHANNEL_ID = "voltpulse_monitor_v2"
         const val NOTIFICATION_ID = 1001
@@ -333,23 +137,37 @@ class SystemMonitorService : Service() {
         const val ACTION_UPDATE_OVERLAY_POSITION = "com.example.action.UPDATE_OVERLAY_POSITION"
         const val ACTION_STOP = "com.example.action.STOP"
 
-        private val _isServiceRunning = MutableStateFlow(false)
-        val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
+        @Volatile
+        private var activeInstance: SystemMonitorService? = null
 
-        private val _currentSpeedText = MutableStateFlow("0 KB/s")
-        val currentSpeedText: StateFlow<String> = _currentSpeedText.asStateFlow()
+        val isServiceRunning: StateFlow<Boolean>
+            get() = VoltPulseMonitorEngine.isMonitoringActive
+
+        val isZeroNotificationMode: StateFlow<Boolean>
+            get() = VoltPulseMonitorEngine.isZeroNotificationMode
+
+        val currentSpeedText: StateFlow<String>
+            get() = VoltPulseMonitorEngine.currentSpeedText
+
+        fun stopBecauseAccessibilityActive(context: Context) {
+            activeInstance?.stopAllAndSelfImmediate()
+        }
 
         fun startOrSync(context: Context) {
-            val prefs = AppPreferences(context)
-            if (!prefs.shouldRunService()) {
-                if (_isServiceRunning.value) {
-                    val stopIntent = Intent(context, SystemMonitorService::class.java).apply {
-                        action = ACTION_STOP
-                    }
-                    context.startService(stopIntent)
-                }
+            if (VoltPulseAccessibilityService.isConnected ||
+                VoltPulseAccessibilityService.isEnabledInSettings(context)
+            ) {
+                stopBecauseAccessibilityActive(context)
+                VoltPulseAccessibilityService.syncNow()
                 return
             }
+
+            val prefs = AppPreferences(context)
+            if (!prefs.shouldRunService() || !Settings.canDrawOverlays(context)) {
+                activeInstance?.stopAllAndSelfImmediate()
+                return
+            }
+
             val intent = Intent(context, SystemMonitorService::class.java).apply {
                 action = ACTION_START_OR_SYNC
             }
@@ -357,6 +175,12 @@ class SystemMonitorService : Service() {
         }
 
         fun triggerTestOverlay(context: Context) {
+            if (VoltPulseAccessibilityService.triggerTestOverlay()) {
+                return
+            }
+            if (!Settings.canDrawOverlays(context)) {
+                return
+            }
             val intent = Intent(context, SystemMonitorService::class.java).apply {
                 action = ACTION_TEST_CHARGING_OVERLAY
             }
