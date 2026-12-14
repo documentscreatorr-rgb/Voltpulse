@@ -1,45 +1,50 @@
 <resources>
     <string name="app_name">VoltPulse</string>
-    <string name="app_subtitle">System Utility • No Launcher Changes</string>
+    <string name="app_subtitle">Launcher Utility • Status Bar &amp; Charging Only</string>
 
     <string name="service_status_active">Monitor Service Active</string>
     <string name="service_status_paused">Monitor Service Paused</string>
-    <string name="service_desc_active">Listening for power events and polling TrafficStats at 1 Hz.</string>
+    <string name="service_desc_active">Listening for power, lock-screen, and display-on events + 1 Hz status bar speed.</string>
     <string name="service_desc_paused">Enable at least one module below to start monitoring.</string>
+
+    <string name="section_launcher">Launcher Recognition</string>
+    <string name="launcher_role_title">Recognized as Home Launcher</string>
+    <string name="launcher_role_desc">Registered as a transparent pass-through launcher so your home screen, icons, and wallpaper remain untouched.</string>
+    <string name="launcher_status_active">Default</string>
+    <string name="launcher_status_set">Set Default</string>
 
     <string name="section_permissions">System Permissions</string>
     <string name="perm_overlay_title">Display Over Other Apps</string>
-    <string name="perm_overlay_desc">Required for lock-screen charging animation &amp; status bar pill.</string>
+    <string name="perm_overlay_desc">Required for status bar speed &amp; charging overlay.</string>
     <string name="perm_notifications_title">Post Notifications</string>
-    <string name="perm_notifications_desc">Required for persistent service &amp; dynamic speed icon.</string>
+    <string name="perm_notifications_desc">Required on Android 13+ to keep background monitor alive.</string>
     <string name="status_granted">Granted</string>
     <string name="status_required">Required</string>
     <string name="action_grant">Grant</string>
 
-    <string name="section_charging">SuperVOOC Charging Overlay</string>
+    <string name="section_charging">SuperVOOC Charging Animation</string>
     <string name="charging_toggle_title">Charging Animation Overlay</string>
-    <string name="charging_toggle_desc">Hardware-accelerated 60fps overlay on power connect &amp; lock screen.</string>
-    <string name="charging_persistent_note">Stays visible while charging • Tap overlay or unplug to dismiss</string>
-    <string name="btn_test_charging">Test SuperVOOC Animation</string>
+    <string name="charging_toggle_desc">Shows on plug-in, lock screen, and whenever display turns on while charging.</string>
+    <string name="charging_persistent_note">Stays visible while charging • Tap screen or unplug to dismiss</string>
+    <string name="btn_test_charging">Test Charging Animation</string>
 
     <string name="section_network">Status Bar Network Speed</string>
-    <string name="network_toggle_title">Live Speed Indicator</string>
-    <string name="network_toggle_desc">Real-time KB/s → MB/s → GB/s speed via TrafficStats.</string>
-    <string name="network_live_preview_label">Live Throughput:</string>
-    <string name="network_mode_pill_title">Pinned Status-Bar Overlay Pill</string>
-    <string name="network_mode_pill_desc">Touch-passthrough floating readout above status bar.</string>
-    <string name="network_mode_icon_title">Dynamic Notification Icon</string>
-    <string name="network_mode_icon_desc">Renders live speed bitmap inside the notification icon tray.</string>
-    <string name="position_tuner_title">Notch &amp; Punch-Hole Position Fine-Tuner</string>
-    <string name="offset_x_label">Horizontal X Offset</string>
-    <string name="offset_y_label">Vertical Y Offset</string>
+    <string name="network_toggle_title">Status Bar Speed Readout</string>
+    <string name="network_toggle_desc">Renders natively on the status bar left of signal towers (not in notification panel).</string>
+    <string name="network_live_preview_label">Live Speed:</string>
+    <string name="position_tuner_title">Position Left of Network Towers</string>
+    <string name="offset_x_label">Distance From Right Edge</string>
+    <string name="offset_y_label">Top Vertical Offset</string>
     <string name="offset_dp_value">%1$d dp</string>
     <string name="btn_reset_position">Reset</string>
+    <string name="contrast_label">Status Bar Text Color</string>
+    <string name="contrast_auto">Auto</string>
+    <string name="contrast_light">White</string>
+    <string name="contrast_dark">Black</string>
 
     <string name="toast_grant_overlay_first">Grant "Display over other apps" permission first.</string>
-    <string name="notif_channel_name">VoltPulse System Monitor</string>
-    <string name="notif_channel_desc">Persistent monitoring for charging overlay and network speed</string>
-    <string name="notif_title_speed">Net Speed: %1$s</string>
-    <string name="notif_title_ready">VoltPulse Monitor Active</string>
-    <string name="notif_body_active">Monitoring power &amp; network telemetry</string>
+    <string name="notif_channel_name">VoltPulse Background Monitor</string>
+    <string name="notif_channel_desc">Minimal silent service notification (speed is shown on status bar only)</string>
+    <string name="notif_title_ready">VoltPulse Active</string>
+    <string name="notif_body_active">Monitoring charging &amp; status bar speed</string>
 </resources>

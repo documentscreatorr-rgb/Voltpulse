@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -28,14 +29,19 @@ class MainActivity : AppCompatActivity() {
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            refreshPermissionBadges()
+            refreshStatusBadges()
             SystemMonitorService.startOrSync(this)
         }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            refreshPermissionBadges()
+            refreshStatusBadges()
             SystemMonitorService.startOrSync(this)
+        }
+
+    private val launcherRoleLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            refreshStatusBadges()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,13 +58,13 @@ class MainActivity : AppCompatActivity() {
         bindInteractions()
         observeServiceState()
 
-        refreshPermissionBadges()
+        refreshStatusBadges()
         SystemMonitorService.startOrSync(this)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshPermissionBadges()
+        refreshStatusBadges()
     }
 
     private fun applySystemBarInsets() {
@@ -81,19 +87,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindInitialState() {
         binding.switchChargingOverlay.isChecked = prefs.chargingOverlayEnabled
-
         binding.switchNetworkSpeed.isChecked = prefs.networkSpeedEnabled
-        binding.switchStatusBarPill.isChecked = prefs.statusBarOverlayEnabled
-        binding.switchDynamicIcon.isChecked = prefs.notificationIconEnabled
         updateNetworkControlsEnabled(prefs.networkSpeedEnabled)
 
         binding.sliderOffsetX.value = prefs.statusBarOffsetX.toFloat()
         binding.sliderOffsetY.value = prefs.statusBarOffsetY.toFloat()
         binding.tvOffsetXValue.text = getString(R.string.offset_dp_value, prefs.statusBarOffsetX)
         binding.tvOffsetYValue.text = getString(R.string.offset_dp_value, prefs.statusBarOffsetY)
+
+        val checkedButtonId = when (prefs.statusBarContrastMode) {
+            AppPreferences.CONTRAST_LIGHT -> R.id.btnContrastLight
+            AppPreferences.CONTRAST_DARK -> R.id.btnContrastDark
+            else -> R.id.btnContrastAuto
+        }
+        binding.toggleContrast.check(checkedButtonId)
     }
 
     private fun bindInteractions() {
+        binding.btnSetLauncher.setOnClickListener {
+            requestDefaultLauncherRole()
+        }
+
         binding.btnGrantOverlay.setOnClickListener {
             requestOverlayPermission()
         }
@@ -127,19 +141,6 @@ class MainActivity : AppCompatActivity() {
             SystemMonitorService.startOrSync(this)
         }
 
-        binding.switchStatusBarPill.setOnCheckedChangeListener { _, isChecked ->
-            prefs.statusBarOverlayEnabled = isChecked
-            if (isChecked && !Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, R.string.toast_grant_overlay_first, Toast.LENGTH_SHORT).show()
-            }
-            SystemMonitorService.startOrSync(this)
-        }
-
-        binding.switchDynamicIcon.setOnCheckedChangeListener { _, isChecked ->
-            prefs.notificationIconEnabled = isChecked
-            SystemMonitorService.startOrSync(this)
-        }
-
         binding.sliderOffsetX.addOnChangeListener { _, value, fromUser ->
             val dp = value.toInt()
             binding.tvOffsetXValue.text = getString(R.string.offset_dp_value, dp)
@@ -165,14 +166,25 @@ class MainActivity : AppCompatActivity() {
             binding.tvOffsetYValue.text =
                 getString(R.string.offset_dp_value, prefs.statusBarOffsetY)
         }
+
+        binding.toggleContrast.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            prefs.statusBarContrastMode = when (checkedId) {
+                R.id.btnContrastLight -> AppPreferences.CONTRAST_LIGHT
+                R.id.btnContrastDark -> AppPreferences.CONTRAST_DARK
+                else -> AppPreferences.CONTRAST_AUTO
+            }
+        }
     }
 
     private fun updateNetworkControlsEnabled(enabled: Boolean) {
-        binding.switchStatusBarPill.isEnabled = enabled
-        binding.switchDynamicIcon.isEnabled = enabled
         binding.sliderOffsetX.isEnabled = enabled
         binding.sliderOffsetY.isEnabled = enabled
         binding.btnResetPosition.isEnabled = enabled
+        binding.toggleContrast.isEnabled = enabled
+        binding.btnContrastAuto.isEnabled = enabled
+        binding.btnContrastLight.isEnabled = enabled
+        binding.btnContrastDark.isEnabled = enabled
     }
 
     private fun observeServiceState() {
@@ -206,7 +218,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshPermissionBadges() {
+    private fun refreshStatusBadges() {
+        val isDefaultLauncher = isVoltPulseDefaultLauncher()
+        binding.btnSetLauncher.apply {
+            isEnabled = !isDefaultLauncher
+            text = getString(
+                if (isDefaultLauncher) R.string.launcher_status_active
+                else R.string.launcher_status_set
+            )
+        }
+
         val hasOverlay = Settings.canDrawOverlays(this)
         binding.btnGrantOverlay.apply {
             isEnabled = !hasOverlay
@@ -224,6 +245,44 @@ class MainActivity : AppCompatActivity() {
         binding.btnGrantNotifications.apply {
             isEnabled = !hasNotifications
             text = getString(if (hasNotifications) R.string.status_granted else R.string.action_grant)
+        }
+    }
+
+    private fun isVoltPulseDefaultLauncher(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                return roleManager.isRoleHeld(RoleManager.ROLE_HOME)
+            }
+        }
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.resolveActivity(
+                homeIntent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        return resolved?.activityInfo?.packageName == packageName
+    }
+
+    private fun requestDefaultLauncherRole() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null &&
+                roleManager.isRoleAvailable(RoleManager.ROLE_HOME) &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_HOME)
+            ) {
+                launcherRoleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME))
+                return
+            }
+        }
+        try {
+            launcherRoleLauncher.launch(Intent(Settings.ACTION_HOME_SETTINGS))
+        } catch (_: Exception) {
+            launcherRoleLauncher.launch(Intent(Settings.ACTION_SETTINGS))
         }
     }
 

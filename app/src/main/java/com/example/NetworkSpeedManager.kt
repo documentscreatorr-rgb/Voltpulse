@@ -2,14 +2,9 @@ package com.example
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.Icon
 import android.net.TrafficStats
 import android.os.Build
 import android.os.SystemClock
@@ -18,7 +13,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
-import androidx.core.graphics.drawable.IconCompat
 import java.util.Locale
 
 class NetworkSpeedManager(
@@ -29,29 +23,20 @@ class NetworkSpeedManager(
         val fullText: String,
         val valueText: String,
         val unitText: String
-    )
+    ) {
+        val stackedText: String
+            get() = "$valueText\n$unitText"
+    }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    private var pillView: TextView? = null
-    private var pillParams: WindowManager.LayoutParams? = null
-    private var isPillAttached = false
+    private var statusView: TextView? = null
+    private var statusParams: WindowManager.LayoutParams? = null
+    private var isAttached = false
 
     private var lastTotalBytes: Long = -1L
     private var lastSampleTimeMs: Long = -1L
     private var lastDisplayText: String = ""
-
-    private val iconValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-    }
-
-    private val iconUnitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-    }
 
     fun resetTrafficBaseline() {
         lastTotalBytes = readTotalRxTxBytes()
@@ -96,22 +81,22 @@ class NetworkSpeedManager(
         }
     }
 
-    fun syncPillVisibility(shouldShow: Boolean, currentSpeed: SpeedDisplay) {
+    fun syncStatusVisibility(shouldShow: Boolean, currentSpeed: SpeedDisplay) {
         if (shouldShow && Settings.canDrawOverlays(context)) {
-            if (!isPillAttached) {
-                attachPill(currentSpeed)
+            if (!isAttached) {
+                attachStatusView(currentSpeed)
             } else {
-                updatePillText(currentSpeed.fullText)
+                updateStatusText(currentSpeed.stackedText)
             }
         } else {
-            detachPill()
+            detachStatusView()
         }
     }
 
-    fun updatePillPosition() {
-        val view = pillView ?: return
-        val params = pillParams ?: return
-        if (!isPillAttached) return
+    fun updatePosition() {
+        val view = statusView ?: return
+        val params = statusParams ?: return
+        if (!isAttached) return
 
         params.x = dpToPx(prefs.statusBarOffsetX)
         params.y = dpToPx(prefs.statusBarOffsetY)
@@ -122,24 +107,25 @@ class NetworkSpeedManager(
         }
     }
 
-    fun updatePillContrast() {
-        val view = pillView ?: return
-        applyContrastStyle(view)
+    fun updateContrast() {
+        val view = statusView ?: return
+        applyNativeStatusBarStyle(view)
     }
 
-    private fun attachPill(initialSpeed: SpeedDisplay) {
-        if (isPillAttached || !Settings.canDrawOverlays(context)) return
+    private fun attachStatusView(initialSpeed: SpeedDisplay) {
+        if (isAttached || !Settings.canDrawOverlays(context)) return
 
         val textView = TextView(context).apply {
-            text = initialSpeed.fullText
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            text = initialSpeed.stackedText
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
+            setLineSpacing(0f, 0.86f)
+            gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             fontFeatureSettings = "tnum"
             includeFontPadding = false
-            val padH = dpToPx(7)
-            val padV = dpToPx(2)
-            setPadding(padH, padV, padH, padV)
-            applyContrastStyle(this)
+            background = null
+            setPadding(dpToPx(2), 0, dpToPx(2), 0)
+            applyNativeStatusBarStyle(this)
         }
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -154,7 +140,8 @@ class NetworkSpeedManager(
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            // Anchored on top-right so offsetX pushes it cleanly to the left of signal/network towers
+            gravity = Gravity.TOP or Gravity.END
             x = dpToPx(prefs.statusBarOffsetX)
             y = dpToPx(prefs.statusBarOffsetY)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -165,24 +152,25 @@ class NetworkSpeedManager(
 
         try {
             windowManager.addView(textView, params)
-            pillView = textView
-            pillParams = params
-            isPillAttached = true
+            statusView = textView
+            statusParams = params
+            lastDisplayText = initialSpeed.stackedText
+            isAttached = true
         } catch (_: Exception) {
-            pillView = null
-            pillParams = null
-            isPillAttached = false
+            statusView = null
+            statusParams = null
+            isAttached = false
         }
     }
 
-    private fun updatePillText(text: String) {
-        if (text == lastDisplayText && pillView?.text?.toString() == text) return
-        lastDisplayText = text
-        pillView?.text = text
+    private fun updateStatusText(stackedText: String) {
+        if (stackedText == lastDisplayText && statusView?.text?.toString() == stackedText) return
+        lastDisplayText = stackedText
+        statusView?.text = stackedText
     }
 
-    fun detachPill() {
-        val view = pillView ?: return
+    fun detachStatusView() {
+        val view = statusView ?: return
         try {
             if (view.isAttachedToWindow) {
                 windowManager.removeViewImmediate(view)
@@ -190,58 +178,31 @@ class NetworkSpeedManager(
         } catch (_: Exception) {
             // Safe ignore
         } finally {
-            pillView = null
-            pillParams = null
-            isPillAttached = false
+            statusView = null
+            statusParams = null
+            isAttached = false
+            lastDisplayText = ""
         }
     }
 
-    private fun applyContrastStyle(textView: TextView) {
-        val nightModeFlags =
-            context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        val isNight = nightModeFlags == Configuration.UI_MODE_NIGHT_YES
-
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpToPx(10).toFloat()
-            if (isNight) {
-                setColor(Color.parseColor("#880B1310"))
-                setStroke(dpToPx(1).coerceAtLeast(1), Color.parseColor("#5500E676"))
-            } else {
-                setColor(Color.parseColor("#B8FFFFFF"))
-                setStroke(dpToPx(1).coerceAtLeast(1), Color.parseColor("#4400695C"))
+    private fun applyNativeStatusBarStyle(textView: TextView) {
+        val useLightText = when (prefs.statusBarContrastMode) {
+            AppPreferences.CONTRAST_LIGHT -> true
+            AppPreferences.CONTRAST_DARK -> false
+            else -> {
+                val nightFlags =
+                    context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                nightFlags == Configuration.UI_MODE_NIGHT_YES
             }
         }
-        textView.background = bg
-        if (isNight) {
-            textView.setTextColor(Color.parseColor("#FFF2FAF6"))
-            textView.setShadowLayer(2f, 0f, 1f, Color.parseColor("#AA000000"))
+
+        if (useLightText) {
+            textView.setTextColor(Color.parseColor("#F2FFFFFF"))
+            textView.setShadowLayer(1.5f, 0f, 0.5f, Color.parseColor("#66000000"))
         } else {
-            textView.setTextColor(Color.parseColor("#FF0A1411"))
-            textView.setShadowLayer(1f, 0f, 0.5f, Color.parseColor("#55FFFFFF"))
+            textView.setTextColor(Color.parseColor("#E6111111"))
+            textView.setShadowLayer(1f, 0f, 0.5f, Color.parseColor("#44FFFFFF"))
         }
-    }
-
-    fun createSpeedNotificationIcon(speed: SpeedDisplay): IconCompat {
-        val size = 72
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-
-        val valStr = speed.valueText
-        iconValuePaint.textSize = when {
-            valStr.length >= 4 -> 26f
-            valStr.length == 3 -> 32f
-            else -> 36f
-        }
-        iconUnitPaint.textSize = 20f
-
-        val cx = size * 0.5f
-        canvas.drawText(valStr, cx, 36f, iconValuePaint)
-        canvas.drawText(speed.unitText, cx, 62f, iconUnitPaint)
-
-        val nativeIcon = Icon.createWithBitmap(bitmap)
-        return IconCompat.createFromIcon(context, nativeIcon)
-            ?: IconCompat.createWithBitmap(bitmap)
     }
 
     private fun dpToPx(dp: Int): Int {
