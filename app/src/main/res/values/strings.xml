@@ -1,0 +1,45 @@
+<resources>
+    <string name="app_name">VoltPulse</string>
+    <string name="app_subtitle">System Utility • No Launcher Changes</string>
+
+    <string name="service_status_active">Monitor Service Active</string>
+    <string name="service_status_paused">Monitor Service Paused</string>
+    <string name="service_desc_active">Listening for power events and polling TrafficStats at 1 Hz.</string>
+    <string name="service_desc_paused">Enable at least one module below to start monitoring.</string>
+
+    <string name="section_permissions">System Permissions</string>
+    <string name="perm_overlay_title">Display Over Other Apps</string>
+    <string name="perm_overlay_desc">Required for lock-screen charging animation &amp; status bar pill.</string>
+    <string name="perm_notifications_title">Post Notifications</string>
+    <string name="perm_notifications_desc">Required for persistent service &amp; dynamic speed icon.</string>
+    <string name="status_granted">Granted</string>
+    <string name="status_required">Required</string>
+    <string name="action_grant">Grant</string>
+
+    <string name="section_charging">SuperVOOC Charging Overlay</string>
+    <string name="charging_toggle_title">Charging Animation Overlay</string>
+    <string name="charging_toggle_desc">Hardware-accelerated 60fps overlay on power connect &amp; lock screen.</string>
+    <string name="charging_persistent_note">Stays visible while charging • Tap overlay or unplug to dismiss</string>
+    <string name="btn_test_charging">Test SuperVOOC Animation</string>
+
+    <string name="section_network">Status Bar Network Speed</string>
+    <string name="network_toggle_title">Live Speed Indicator</string>
+    <string name="network_toggle_desc">Real-time KB/s → MB/s → GB/s speed via TrafficStats.</string>
+    <string name="network_live_preview_label">Live Throughput:</string>
+    <string name="network_mode_pill_title">Pinned Status-Bar Overlay Pill</string>
+    <string name="network_mode_pill_desc">Touch-passthrough floating readout above status bar.</string>
+    <string name="network_mode_icon_title">Dynamic Notification Icon</string>
+    <string name="network_mode_icon_desc">Renders live speed bitmap inside the notification icon tray.</string>
+    <string name="position_tuner_title">Notch &amp; Punch-Hole Position Fine-Tuner</string>
+    <string name="offset_x_label">Horizontal X Offset</string>
+    <string name="offset_y_label">Vertical Y Offset</string>
+    <string name="offset_dp_value">%1$d dp</string>
+    <string name="btn_reset_position">Reset</string>
+
+    <string name="toast_grant_overlay_first">Grant "Display over other apps" permission first.</string>
+    <string name="notif_channel_name">VoltPulse System Monitor</string>
+    <string name="notif_channel_desc">Persistent monitoring for charging overlay and network speed</string>
+    <string name="notif_title_speed">Net Speed: %1$s</string>
+    <string name="notif_title_ready">VoltPulse Monitor Active</string>
+    <string name="notif_body_active">Monitoring power &amp; network telemetry</string>
+</resources>

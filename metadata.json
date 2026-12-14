@@ -1,0 +1,6 @@
+{
+  "name": "VoltPulse",
+  "description": "SuperVOOC live charging animation overlay and status bar network speed indicator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

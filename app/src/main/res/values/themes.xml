@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.VoltPulse" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/emerald_primary</item>
+        <item name="colorOnPrimary">@color/text_on_emerald</item>
+        <item name="colorPrimaryContainer">@color/emerald_container</item>
+        <item name="colorOnPrimaryContainer">@color/emerald_primary</item>
+        <item name="colorSecondary">@color/cyan_accent</item>
+        <item name="colorSecondaryContainer">@color/cyan_container</item>
+        <item name="colorOnSecondaryContainer">@color/cyan_accent</item>
+        <item name="android:windowBackground">@color/bg_obsidian</item>
+        <item name="colorSurface">@color/surface_card</item>
+        <item name="colorSurfaceVariant">@color/surface_elevated</item>
+        <item name="colorOutline">@color/stroke_subtle</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
