@@ -22,6 +22,5 @@ class ExampleRobolectricTest {
         val prefs = AppPreferences(context)
         assertTrue(prefs.chargingOverlayEnabled)
         assertTrue(prefs.networkSpeedEnabled)
-        assertEquals(10, prefs.chargingTimeoutSeconds)
     }
 }

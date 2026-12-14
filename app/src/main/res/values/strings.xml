@@ -30,17 +30,15 @@
 
     <string name="section_network">Status Bar Network Speed</string>
     <string name="network_toggle_title">Status Bar Speed Readout</string>
-    <string name="network_toggle_desc">Renders natively on the status bar left of signal towers (not in notification panel).</string>
+    <string name="network_toggle_desc">Auto-positioned left of signal towers (shifts automatically for 2 SIMs) with auto white/black contrast.</string>
     <string name="network_live_preview_label">Live Speed:</string>
-    <string name="position_tuner_title">Position Left of Network Towers</string>
-    <string name="offset_x_label">Distance From Right Edge</string>
-    <string name="offset_y_label">Top Vertical Offset</string>
-    <string name="offset_dp_value">%1$d dp</string>
+    <string name="network_auto_note">Automatically adapts contrast (white on dark, black on light) and shifts left for 2 SIMs. Use sliders below to fine-tune if needed.</string>
+    <string name="position_tuner_title">Manual Position Fine-Tune</string>
+    <string name="offset_x_label">Horizontal Adjustment</string>
+    <string name="offset_y_label">Vertical Adjustment</string>
+    <string name="offset_dp_auto">0 dp (Auto)</string>
+    <string name="offset_dp_signed">%1$+d dp</string>
     <string name="btn_reset_position">Reset</string>
-    <string name="contrast_label">Status Bar Text Color</string>
-    <string name="contrast_auto">Auto</string>
-    <string name="contrast_light">White</string>
-    <string name="contrast_dark">Black</string>
 
     <string name="toast_grant_overlay_first">Grant "Display over other apps" permission first.</string>
     <string name="notif_channel_name">VoltPulse Background Monitor</string>

@@ -56,4 +56,15 @@ class ExampleUnitTest {
             ChargingOverlayManager.classifyTier(wattage = 4.5f, currentMa = 900f, voltageMv = 5000, plugged = 2)
         )
     }
+
+    @Test
+    fun computeRightOffsetDp_shiftsLeftForTwoSimsAndWifi() {
+        val oneSimCell = NetworkSpeedManager.computeRightOffsetDp(activeSims = 1, wifiConnected = false)
+        val twoSimCell = NetworkSpeedManager.computeRightOffsetDp(activeSims = 2, wifiConnected = false)
+        val twoSimWifi = NetworkSpeedManager.computeRightOffsetDp(activeSims = 2, wifiConnected = true)
+
+        assertEquals(90, oneSimCell)
+        assertEquals(112, twoSimCell)
+        assertEquals(132, twoSimWifi)
+    }
 }

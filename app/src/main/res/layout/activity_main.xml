@@ -512,6 +512,19 @@
                             tools:text="428 KB/s" />
                     </LinearLayout>
 
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@color/surface_elevated"
+                        android:paddingStart="12dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="10dp"
+                        android:text="@string/network_auto_note"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
                     <com.google.android.material.divider.MaterialDivider
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -519,7 +532,6 @@
                         android:layout_marginBottom="10dp"
                         app:dividerColor="@color/stroke_subtle" />
 
-                    <!-- Position Left of Network Towers -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -567,7 +579,7 @@
                             android:fontFeatureSettings="tnum"
                             android:textColor="@color/cyan_accent"
                             android:textSize="13sp"
-                            tools:text="108 dp" />
+                            tools:text="0 dp (Auto)" />
                     </LinearLayout>
 
                     <com.google.android.material.slider.Slider
@@ -576,9 +588,9 @@
                         android:layout_height="wrap_content"
                         android:contentDescription="@string/offset_x_label"
                         android:stepSize="2"
-                        android:value="108"
-                        android:valueFrom="40"
-                        android:valueTo="240" />
+                        android:value="0"
+                        android:valueFrom="-60"
+                        android:valueTo="80" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -603,7 +615,7 @@
                             android:fontFeatureSettings="tnum"
                             android:textColor="@color/cyan_accent"
                             android:textSize="13sp"
-                            tools:text="4 dp" />
+                            tools:text="0 dp (Auto)" />
                     </LinearLayout>
 
                     <com.google.android.material.slider.Slider
@@ -612,53 +624,9 @@
                         android:layout_height="wrap_content"
                         android:contentDescription="@string/offset_y_label"
                         android:stepSize="1"
-                        android:value="4"
-                        android:valueFrom="0"
-                        android:valueTo="48" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/contrast_label"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="13sp" />
-
-                    <com.google.android.material.button.MaterialButtonToggleGroup
-                        android:id="@+id/toggleContrast"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        app:selectionRequired="true"
-                        app:singleSelection="true">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnContrastAuto"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:minHeight="48dp"
-                            android:text="@string/contrast_auto" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnContrastLight"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:minHeight="48dp"
-                            android:text="@string/contrast_light" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnContrastDark"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:minHeight="48dp"
-                            android:text="@string/contrast_dark" />
-                    </com.google.android.material.button.MaterialButtonToggleGroup>
+                        android:value="0"
+                        android:valueFrom="-16"
+                        android:valueTo="24" />
 
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

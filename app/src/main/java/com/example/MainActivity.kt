@@ -89,18 +89,7 @@ class MainActivity : AppCompatActivity() {
         binding.switchChargingOverlay.isChecked = prefs.chargingOverlayEnabled
         binding.switchNetworkSpeed.isChecked = prefs.networkSpeedEnabled
         updateNetworkControlsEnabled(prefs.networkSpeedEnabled)
-
-        binding.sliderOffsetX.value = prefs.statusBarOffsetX.toFloat()
-        binding.sliderOffsetY.value = prefs.statusBarOffsetY.toFloat()
-        binding.tvOffsetXValue.text = getString(R.string.offset_dp_value, prefs.statusBarOffsetX)
-        binding.tvOffsetYValue.text = getString(R.string.offset_dp_value, prefs.statusBarOffsetY)
-
-        val checkedButtonId = when (prefs.statusBarContrastMode) {
-            AppPreferences.CONTRAST_LIGHT -> R.id.btnContrastLight
-            AppPreferences.CONTRAST_DARK -> R.id.btnContrastDark
-            else -> R.id.btnContrastAuto
-        }
-        binding.toggleContrast.check(checkedButtonId)
+        refreshOffsetReadouts()
     }
 
     private fun bindInteractions() {
@@ -138,42 +127,46 @@ class MainActivity : AppCompatActivity() {
         binding.switchNetworkSpeed.setOnCheckedChangeListener { _, isChecked ->
             prefs.networkSpeedEnabled = isChecked
             updateNetworkControlsEnabled(isChecked)
+            if (isChecked && !Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, R.string.toast_grant_overlay_first, Toast.LENGTH_SHORT).show()
+            }
             SystemMonitorService.startOrSync(this)
         }
 
         binding.sliderOffsetX.addOnChangeListener { _, value, fromUser ->
             val dp = value.toInt()
-            binding.tvOffsetXValue.text = getString(R.string.offset_dp_value, dp)
+            binding.tvOffsetXValue.text = formatOffsetLabel(dp)
             if (fromUser) {
-                prefs.statusBarOffsetX = dp
+                prefs.manualAdjustXDp = dp
             }
         }
 
         binding.sliderOffsetY.addOnChangeListener { _, value, fromUser ->
             val dp = value.toInt()
-            binding.tvOffsetYValue.text = getString(R.string.offset_dp_value, dp)
+            binding.tvOffsetYValue.text = formatOffsetLabel(dp)
             if (fromUser) {
-                prefs.statusBarOffsetY = dp
+                prefs.manualAdjustYDp = dp
             }
         }
 
         binding.btnResetPosition.setOnClickListener {
             prefs.resetPosition()
-            binding.sliderOffsetX.value = prefs.statusBarOffsetX.toFloat()
-            binding.sliderOffsetY.value = prefs.statusBarOffsetY.toFloat()
-            binding.tvOffsetXValue.text =
-                getString(R.string.offset_dp_value, prefs.statusBarOffsetX)
-            binding.tvOffsetYValue.text =
-                getString(R.string.offset_dp_value, prefs.statusBarOffsetY)
+            refreshOffsetReadouts()
         }
+    }
 
-        binding.toggleContrast.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-            prefs.statusBarContrastMode = when (checkedId) {
-                R.id.btnContrastLight -> AppPreferences.CONTRAST_LIGHT
-                R.id.btnContrastDark -> AppPreferences.CONTRAST_DARK
-                else -> AppPreferences.CONTRAST_AUTO
-            }
+    private fun refreshOffsetReadouts() {
+        binding.sliderOffsetX.value = prefs.manualAdjustXDp.toFloat()
+        binding.sliderOffsetY.value = prefs.manualAdjustYDp.toFloat()
+        binding.tvOffsetXValue.text = formatOffsetLabel(prefs.manualAdjustXDp)
+        binding.tvOffsetYValue.text = formatOffsetLabel(prefs.manualAdjustYDp)
+    }
+
+    private fun formatOffsetLabel(dp: Int): String {
+        return if (dp == 0) {
+            getString(R.string.offset_dp_auto)
+        } else {
+            getString(R.string.offset_dp_signed, dp)
         }
     }
 
@@ -181,10 +174,6 @@ class MainActivity : AppCompatActivity() {
         binding.sliderOffsetX.isEnabled = enabled
         binding.sliderOffsetY.isEnabled = enabled
         binding.btnResetPosition.isEnabled = enabled
-        binding.toggleContrast.isEnabled = enabled
-        binding.btnContrastAuto.isEnabled = enabled
-        binding.btnContrastLight.isEnabled = enabled
-        binding.btnContrastDark.isEnabled = enabled
     }
 
     private fun observeServiceState() {

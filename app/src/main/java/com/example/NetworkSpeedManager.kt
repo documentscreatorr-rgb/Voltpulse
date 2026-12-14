@@ -1,14 +1,21 @@
 package com.example
 
+import android.app.WallpaperColors
+import android.app.WallpaperManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.telephony.TelephonyManager
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.WindowManager
@@ -29,14 +36,34 @@ class NetworkSpeedManager(
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val connectivityManager =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val telephonyManager =
+        context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+    private val wallpaperManager = WallpaperManager.getInstance(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var statusView: TextView? = null
     private var statusParams: WindowManager.LayoutParams? = null
     private var isAttached = false
+    private var wallpaperListenerRegistered = false
 
     private var lastTotalBytes: Long = -1L
     private var lastSampleTimeMs: Long = -1L
     private var lastDisplayText: String = ""
+    private var lastOffsetXPx: Int = -1
+    private var lastOffsetYPx: Int = -1
+
+    private val wallpaperColorsListener =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            WallpaperManager.OnColorsChangedListener { _, which ->
+                if ((which and WallpaperManager.FLAG_SYSTEM) != 0) {
+                    updateContrast()
+                }
+            }
+        } else {
+            null
+        }
 
     fun resetTrafficBaseline() {
         lastTotalBytes = readTotalRxTxBytes()
@@ -87,19 +114,26 @@ class NetworkSpeedManager(
                 attachStatusView(currentSpeed)
             } else {
                 updateStatusText(currentSpeed.stackedText)
+                updateAutoPositionIfNeeded()
+                updateContrast()
             }
         } else {
             detachStatusView()
         }
     }
 
-    fun updatePosition() {
+    fun updateAutoPositionIfNeeded() {
         val view = statusView ?: return
         val params = statusParams ?: return
         if (!isAttached) return
 
-        params.x = dpToPx(prefs.statusBarOffsetX)
-        params.y = dpToPx(prefs.statusBarOffsetY)
+        val (xPx, yPx) = computeAutoStatusBarOffsetPx()
+        if (xPx == lastOffsetXPx && yPx == lastOffsetYPx) return
+
+        lastOffsetXPx = xPx
+        lastOffsetYPx = yPx
+        params.x = xPx
+        params.y = yPx
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: Exception) {
@@ -109,7 +143,7 @@ class NetworkSpeedManager(
 
     fun updateContrast() {
         val view = statusView ?: return
-        applyNativeStatusBarStyle(view)
+        applyAutoContrastStyle(view)
     }
 
     private fun attachStatusView(initialSpeed: SpeedDisplay) {
@@ -125,8 +159,12 @@ class NetworkSpeedManager(
             includeFontPadding = false
             background = null
             setPadding(dpToPx(2), 0, dpToPx(2), 0)
-            applyNativeStatusBarStyle(this)
+            applyAutoContrastStyle(this)
         }
+
+        val (xPx, yPx) = computeAutoStatusBarOffsetPx()
+        lastOffsetXPx = xPx
+        lastOffsetYPx = yPx
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -140,10 +178,9 @@ class NetworkSpeedManager(
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            // Anchored on top-right so offsetX pushes it cleanly to the left of signal/network towers
             gravity = Gravity.TOP or Gravity.END
-            x = dpToPx(prefs.statusBarOffsetX)
-            y = dpToPx(prefs.statusBarOffsetY)
+            x = xPx
+            y = yPx
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -156,6 +193,7 @@ class NetworkSpeedManager(
             statusParams = params
             lastDisplayText = initialSpeed.stackedText
             isAttached = true
+            registerWallpaperListener()
         } catch (_: Exception) {
             statusView = null
             statusParams = null
@@ -170,6 +208,7 @@ class NetworkSpeedManager(
     }
 
     fun detachStatusView() {
+        unregisterWallpaperListener()
         val view = statusView ?: return
         try {
             if (view.isAttachedToWindow) {
@@ -182,27 +221,114 @@ class NetworkSpeedManager(
             statusParams = null
             isAttached = false
             lastDisplayText = ""
+            lastOffsetXPx = -1
+            lastOffsetYPx = -1
         }
     }
 
-    private fun applyNativeStatusBarStyle(textView: TextView) {
-        val useLightText = when (prefs.statusBarContrastMode) {
-            AppPreferences.CONTRAST_LIGHT -> true
-            AppPreferences.CONTRAST_DARK -> false
-            else -> {
-                val nightFlags =
-                    context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-                nightFlags == Configuration.UI_MODE_NIGHT_YES
+    private fun computeAutoStatusBarOffsetPx(): Pair<Int, Int> {
+        val isWifiConnected = isWifiActive()
+        val activeSims = getActiveSimCount()
+        val autoOffsetXDp = computeRightOffsetDp(activeSims = activeSims, wifiConnected = isWifiConnected)
+        val totalOffsetXDp = (autoOffsetXDp + prefs.manualAdjustXDp).coerceAtLeast(24)
+
+        val statusBarHeightPx = getStatusBarHeightPx()
+        val speedViewHeightPx = dpToPx(20)
+        val autoOffsetYPx = ((statusBarHeightPx - speedViewHeightPx) / 2).coerceAtLeast(dpToPx(2))
+        val totalOffsetYPx = (autoOffsetYPx + dpToPx(prefs.manualAdjustYDp)).coerceAtLeast(0)
+
+        return dpToPx(totalOffsetXDp) to totalOffsetYPx
+    }
+
+    private fun getActiveSimCount(): Int {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                telephonyManager.activeModemCount.coerceIn(1, 2)
+            } else {
+                @Suppress("DEPRECATION")
+                telephonyManager.phoneCount.coerceIn(1, 2)
             }
+        } catch (_: Exception) {
+            1
+        }
+    }
+
+    private fun isWifiActive(): Boolean {
+        return try {
+            val activeNetwork = connectivityManager.activeNetwork ?: return false
+            val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getStatusBarHeightPx(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insets = windowManager.currentWindowMetrics.windowInsets
+            val barInsets = insets.getInsetsIgnoringVisibility(
+                android.view.WindowInsets.Type.statusBars()
+            )
+            if (barInsets.top > 0) return barInsets.top
+        }
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) context.resources.getDimensionPixelSize(resId) else dpToPx(28)
+    }
+
+    private fun applyAutoContrastStyle(textView: TextView) {
+        val nightFlags =
+            context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val isSystemDarkMode = nightFlags == Configuration.UI_MODE_NIGHT_YES
+
+        val wallpaperSupportsDarkText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            try {
+                val colors = wallpaperManager.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
+                colors != null && (colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
         }
 
-        if (useLightText) {
-            textView.setTextColor(Color.parseColor("#F2FFFFFF"))
+        // White text on dark/black backgrounds; black text on light/white backgrounds
+        val useWhiteText = isSystemDarkMode || !wallpaperSupportsDarkText
+        if (useWhiteText && isSystemDarkMode) {
+            textView.setTextColor(Color.parseColor("#F5FFFFFF"))
             textView.setShadowLayer(1.5f, 0f, 0.5f, Color.parseColor("#66000000"))
+        } else if (!isSystemDarkMode && wallpaperSupportsDarkText) {
+            textView.setTextColor(Color.parseColor("#EB000000"))
+            textView.setShadowLayer(0.8f, 0f, 0.5f, Color.parseColor("#33FFFFFF"))
+        } else if (!isSystemDarkMode) {
+            // Light mode inside apps typically uses light/white app bars (dark status bar icons)
+            textView.setTextColor(Color.parseColor("#EB000000"))
+            textView.setShadowLayer(0.8f, 0f, 0.5f, Color.parseColor("#33FFFFFF"))
         } else {
-            textView.setTextColor(Color.parseColor("#E6111111"))
-            textView.setShadowLayer(1f, 0f, 0.5f, Color.parseColor("#44FFFFFF"))
+            textView.setTextColor(Color.parseColor("#F5FFFFFF"))
+            textView.setShadowLayer(1.5f, 0f, 0.5f, Color.parseColor("#66000000"))
         }
+    }
+
+    private fun registerWallpaperListener() {
+        if (wallpaperListenerRegistered) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && wallpaperColorsListener != null) {
+            try {
+                wallpaperManager.addOnColorsChangedListener(wallpaperColorsListener, mainHandler)
+                wallpaperListenerRegistered = true
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun unregisterWallpaperListener() {
+        if (!wallpaperListenerRegistered) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && wallpaperColorsListener != null) {
+            try {
+                wallpaperManager.removeOnColorsChangedListener(wallpaperColorsListener)
+            } catch (_: Exception) {
+            }
+        }
+        wallpaperListenerRegistered = false
     }
 
     private fun dpToPx(dp: Int): Int {
@@ -213,6 +339,13 @@ class NetworkSpeedManager(
         private const val KB = 1_024L
         private const val MB = 1_048_576L
         private const val GB = 1_073_741_824L
+
+        fun computeRightOffsetDp(activeSims: Int, wifiConnected: Boolean): Int {
+            val baseRightBatteryDp = 56
+            val wifiIconDp = if (wifiConnected) 20 else 0
+            val simClusterDp = if (activeSims >= 2) 56 else 34
+            return baseRightBatteryDp + wifiIconDp + simClusterDp
+        }
 
         fun formatSpeed(bytesPerSec: Long): SpeedDisplay {
             val safeBytes = bytesPerSec.coerceAtLeast(0L)

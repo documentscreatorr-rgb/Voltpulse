@@ -46,9 +46,8 @@ class SystemMonitorService : Service() {
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
-            AppPreferences.KEY_OFFSET_X_DP,
-            AppPreferences.KEY_OFFSET_Y_DP -> networkSpeedManager.updatePosition()
-            AppPreferences.KEY_CONTRAST_MODE -> networkSpeedManager.updateContrast()
+            AppPreferences.KEY_ADJUST_X_DP,
+            AppPreferences.KEY_ADJUST_Y_DP -> networkSpeedManager.updateAutoPositionIfNeeded()
             AppPreferences.KEY_CHARGING_ENABLED,
             AppPreferences.KEY_NETWORK_ENABLED -> syncFeatureStates()
         }
@@ -129,7 +128,7 @@ class SystemMonitorService : Service() {
                 showChargingAnimation(stickyBattery, isTestPreview = true)
             }
             ACTION_UPDATE_OVERLAY_POSITION -> {
-                networkSpeedManager.updatePosition()
+                networkSpeedManager.updateAutoPositionIfNeeded()
             }
         }
 
